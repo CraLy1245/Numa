@@ -1,0 +1,40 @@
+name: Build Numa APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+
+      - name: Build Web & Generate Config
+        run: |
+          npm install --legacy-peer-deps
+          npm run build
+          printf '{"appId":"com.numa.mentalmath","appName":"Numa","webDir":"dist","plugins":{"CapacitorHttp":{"enabled":true}}}\n' > capacitor.config.json
+
+      - name: Build Android APK
+        run: |
+          npm install @capacitor/core@^8 @capacitor/cli@^8 @capacitor/android@^8 --legacy-peer-deps
+          if [ ! -d "android" ]; then npx cap add android; fi
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Numa-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
