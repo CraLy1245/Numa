@@ -1,4 +1,5 @@
 import type {
+  AIDiagnosisResult,
   AIStagePlan,
   AttemptRecord,
   LevelId,
@@ -419,3 +420,113 @@ export function buildReviewQuestions(
     hasDecimal: item.expression.includes('.') || item.correctAnswer.includes('.'),
   }));
 }
+
+export interface DiagnosisEligibility {
+  canGenerateNew: boolean;
+  canOverwrite: boolean;
+  reason: 'no_sessions' | 'first_diagnosis' | 'has_new_practice' | 'no_new_practice';
+  newSessionsCount: number;
+  newQuestionsCount: number;
+  totalSessions: number;
+  totalQuestions: number;
+  latestSessionAt: number;
+  hint: string;
+}
+
+export function computeDiagnosisEligibility(
+  sessions: SessionRecord[],
+  latestDiagnosis: AIDiagnosisResult | null
+): DiagnosisEligibility {
+  const totalSessions = sessions.length;
+  const totalQuestions = sessions.reduce(
+    (sum, s) => sum + (s.totalQuestions || s.records.length || 0),
+    0
+  );
+  const latestSessionAt = sessions.reduce(
+    (max, s) => Math.max(max, s.finishedAt || s.startedAt || 0),
+    0
+  );
+
+  if (totalSessions === 0) {
+    return {
+      canGenerateNew: false,
+      canOverwrite: false,
+      reason: 'no_sessions',
+      newSessionsCount: 0,
+      newQuestionsCount: 0,
+      totalSessions: 0,
+      totalQuestions: 0,
+      latestSessionAt: 0,
+      hint: '尚未完成任何训练或测评。请先完成至少 1 组心算练习，再生成 AI 深度诊断。',
+    };
+  }
+
+  if (!latestDiagnosis) {
+    return {
+      canGenerateNew: true,
+      canOverwrite: false,
+      reason: 'first_diagnosis',
+      newSessionsCount: totalSessions,
+      newQuestionsCount: totalQuestions,
+      totalSessions,
+      totalQuestions,
+      latestSessionAt,
+      hint: `已累计 ${totalSessions} 组练习（${totalQuestions} 题），可生成首份 AI 深度诊断档案。`,
+    };
+  }
+
+  const baselineTime =
+    latestDiagnosis.sourceLastSessionAt ?? latestDiagnosis.createdAt;
+  const newSessions = sessions.filter(
+    (s) => (s.finishedAt || s.startedAt || 0) > baselineTime
+  );
+
+  let newSessionsCount = newSessions.length;
+  let newQuestionsCount = newSessions.reduce(
+    (sum, s) => sum + (s.totalQuestions || s.records.length || 0),
+    0
+  );
+
+  if (
+    newSessionsCount === 0 &&
+    typeof latestDiagnosis.sourceSessionCount === 'number' &&
+    totalSessions > latestDiagnosis.sourceSessionCount
+  ) {
+    newSessionsCount = totalSessions - latestDiagnosis.sourceSessionCount;
+    if (typeof latestDiagnosis.sourceTotalQuestions === 'number') {
+      newQuestionsCount = Math.max(
+        0,
+        totalQuestions - latestDiagnosis.sourceTotalQuestions
+      );
+    }
+  }
+
+  if (newSessionsCount > 0) {
+    return {
+      canGenerateNew: true,
+      canOverwrite: false,
+      reason: 'has_new_practice',
+      newSessionsCount,
+      newQuestionsCount,
+      totalSessions,
+      totalQuestions,
+      latestSessionAt,
+      hint: `上次诊断后新增 ${newSessionsCount} 组练习${
+        newQuestionsCount > 0 ? `（${newQuestionsCount} 题）` : ''
+      }，可生成新一期阶段诊断。`,
+    };
+  }
+
+  return {
+    canGenerateNew: false,
+    canOverwrite: true,
+    reason: 'no_new_practice',
+    newSessionsCount: 0,
+    newQuestionsCount: 0,
+    totalSessions,
+    totalQuestions,
+    latestSessionAt,
+    hint: '自上次诊断后尚无新的训练记录，为避免生成重复档案已暂停新建；完成新练习即可再次归档，或使用“覆盖重算”刷新当前档案。',
+  };
+}
+

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, X, Sparkles, RotateCcw, ArrowRight, AlertCircle } from 'lucide-react';
 import type {
+  ActiveDrillDraft,
   AttemptRecord,
   Question,
   SessionMode,
@@ -16,6 +17,9 @@ export interface ActiveDrillConfig {
   mode: SessionMode;
   stageName: string;
   questions: Question[];
+  initialIndex?: number;
+  initialRecords?: AttemptRecord[];
+  initialStartedAt?: number;
 }
 
 interface DrillSessionProps {
@@ -27,6 +31,7 @@ interface DrillSessionProps {
   onExit: () => void;
   onRestart: () => void;
   onGoToPlanDiagnosis: () => void;
+  onDraftChange?: (draft: ActiveDrillDraft | null) => void;
 }
 
 type FeedbackState = 'idle' | 'correct' | 'wrong';
@@ -40,54 +45,103 @@ export function DrillSession({
   onExit,
   onRestart,
   onGoToPlanDiagnosis,
+  onDraftChange,
 }: DrillSessionProps) {
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(() => config.initialIndex ?? 0);
   const [input, setInput] = useState('');
   const [feedback, setFeedback] = useState<FeedbackState>('idle');
   const [elapsedMs, setElapsedMs] = useState(0);
-  const [records, setRecords] = useState<AttemptRecord[]>([]);
+  const [records, setRecords] = useState<AttemptRecord[]>(
+    () => config.initialRecords ?? []
+  );
   const [finishedSession, setFinishedSession] = useState<SessionRecord | null>(
     null
   );
 
   const sessionIdRef = useRef(`sess_${Date.now().toString(36)}`);
-  const sessionStartRef = useRef(Date.now());
+  const sessionStartRef = useRef(config.initialStartedAt ?? Date.now());
   const questionStartRef = useRef(performance.now());
+  const hiddenAtRef = useRef<number | null>(null);
   const lockedRef = useRef(false);
   const timerRef = useRef<number | null>(null);
 
   const currentQuestion = config.questions[index];
   const total = config.questions.length;
 
-  // Reset state if config changes (e.g. restart)
+  // Reset or restore state when config changes (e.g. restart or draft hydration)
   useEffect(() => {
-    setIndex(0);
+    setIndex(config.initialIndex ?? 0);
     setInput('');
     setFeedback('idle');
     setElapsedMs(0);
-    setRecords([]);
+    setRecords(config.initialRecords ?? []);
     setFinishedSession(null);
     sessionIdRef.current = `sess_${Date.now().toString(36)}`;
-    sessionStartRef.current = Date.now();
+    sessionStartRef.current = config.initialStartedAt ?? Date.now();
     questionStartRef.current = performance.now();
+    hiddenAtRef.current = null;
     lockedRef.current = false;
   }, [config]);
 
-  // Live per-question timer
+  // Persist in-progress drill draft so OS background termination can recover
+  useEffect(() => {
+    if (!onDraftChange) return;
+    if (finishedSession) {
+      onDraftChange(null);
+      return;
+    }
+    if (config.questions.length === 0 || index >= config.questions.length) {
+      return;
+    }
+    onDraftChange({
+      mode: config.mode,
+      stageName: config.stageName,
+      questions: config.questions,
+      index,
+      records,
+      startedAt: sessionStartRef.current,
+      savedAt: Date.now(),
+    });
+  }, [config, finishedSession, index, onDraftChange, records]);
+
+  // Live per-question timer with visibilitychange pause
   useEffect(() => {
     if (finishedSession) return;
     questionStartRef.current = performance.now();
+    hiddenAtRef.current =
+      typeof document !== 'undefined' && document.hidden
+        ? performance.now()
+        : null;
     setElapsedMs(0);
 
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = performance.now();
+      } else if (hiddenAtRef.current !== null) {
+        const pausedMs = Math.max(0, performance.now() - hiddenAtRef.current);
+        questionStartRef.current += pausedMs;
+        hiddenAtRef.current = null;
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
     const interval = window.setInterval(() => {
-      if (!lockedRef.current) {
+      if (!lockedRef.current && (typeof document === 'undefined' || !document.hidden)) {
         setElapsedMs(
           Math.max(0, Math.round(performance.now() - questionStartRef.current))
         );
       }
     }, 50);
 
-    return () => window.clearInterval(interval);
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      window.clearInterval(interval);
+    };
   }, [index, finishedSession]);
 
   // Clear transition timeout on unmount
@@ -102,9 +156,10 @@ export function DrillSession({
       if (lockedRef.current || !currentQuestion) return;
       lockedRef.current = true;
 
+      const effectiveNow = hiddenAtRef.current ?? performance.now();
       const durationMs = Math.max(
         120,
-        Math.round(performance.now() - questionStartRef.current)
+        Math.round(effectiveNow - questionStartRef.current)
       );
 
       const attempt: AttemptRecord = {
@@ -144,6 +199,7 @@ export function DrillSession({
             avgMs: total > 0 ? Math.round(sumMs / total) : 0,
             records: nextRecords,
           };
+          onDraftChange?.(null);
           setFinishedSession(completed);
           onComplete(completed);
         } else {
@@ -160,6 +216,7 @@ export function DrillSession({
       currentQuestion,
       index,
       onComplete,
+      onDraftChange,
       records,
       soundFeedback,
       total,

@@ -33,9 +33,11 @@ export interface ThinkingModeOption {
 export const THINKING_MODE_OPTIONS: ThinkingModeOption[] = [
   { value: 'auto', label: '默认', shortLabel: '默认' },
   { value: 'off', label: '关闭', shortLabel: '关' },
+  { value: 'minimal', label: '极低', shortLabel: '极低' },
   { value: 'low', label: '低', shortLabel: '低' },
   { value: 'medium', label: '中', shortLabel: '中' },
   { value: 'high', label: '高', shortLabel: '高' },
+  { value: 'max', label: '极致 (Max)', shortLabel: 'Max' },
 ];
 
 export const PROVIDER_PRESETS: ProviderPresetMeta[] = [
@@ -53,9 +55,9 @@ export const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     name: 'DeepSeek',
     shortName: 'DeepSeek',
     defaultBaseUrl: 'https://api.deepseek.com',
-    defaultModel: 'deepseek-chat',
-    modelPlaceholder: 'deepseek-chat',
-    hint: '高性价比中文分析，支持 deepseek-chat / deepseek-reasoner',
+    defaultModel: 'deepseek-flash',
+    modelPlaceholder: 'deepseek-flash',
+    hint: '高性价比中文推理模型（deepseek-flash / deepseek-v4-pro），支持关闭 / 低 / 高 / 极致 (max) 思考额度',
   },
   {
     id: 'qwen',
@@ -191,7 +193,7 @@ export function buildGeminiModelsUrl(
   pageToken?: string
 ): string {
   const base = normalizeGeminiBaseUrl(baseUrl);
-  return `${base}/models?pageSize=1000${
+  return `${base}/models?pageSize=100${
     pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
   }`;
 }
@@ -221,6 +223,162 @@ export function buildModelsUrl(baseUrl: string): string {
   return `${cleaned}/models`;
 }
 
+const THINKING_OPTION_MAP: Record<ThinkingMode, ThinkingModeOption> = {
+  auto: THINKING_MODE_OPTIONS[0],
+  off: THINKING_MODE_OPTIONS[1],
+  minimal: THINKING_MODE_OPTIONS[2],
+  low: THINKING_MODE_OPTIONS[3],
+  medium: THINKING_MODE_OPTIONS[4],
+  high: THINKING_MODE_OPTIONS[5],
+  max: THINKING_MODE_OPTIONS[6],
+};
+
+function pickThinkingOptions(values: ThinkingMode[]): ThinkingModeOption[] {
+  return values.map((v) => THINKING_OPTION_MAP[v]);
+}
+
+export function getThinkingOptionsForModel(
+  providerId: ProviderPresetId | undefined,
+  model: string,
+  baseUrl = ''
+): ThinkingModeOption[] {
+  if (isGeminiNativeProvider(providerId, baseUrl)) {
+    const m = normalizeGeminiModelId(model).toLowerCase();
+    if (
+      m &&
+      (/^gemini-1\./.test(m) ||
+        (/^gemini-2\.0/.test(m) && !m.includes('thinking')) ||
+        /^gemma-[123]\b/.test(m))
+    ) {
+      return [{ value: 'auto', label: '标准生成', shortLabel: '默认' }];
+    }
+    if (/^gemma-4/.test(m)) {
+      return [
+        THINKING_OPTION_MAP.auto,
+        { value: 'off', label: '关闭 (MINIMAL)', shortLabel: '关' },
+        { value: 'high', label: '开启 (HIGH)', shortLabel: '高' },
+      ];
+    }
+    if (/^gemini-2\.5/.test(m)) {
+      if (m.includes('pro')) {
+        return [
+          THINKING_OPTION_MAP.auto,
+          { value: 'minimal', label: '极低 (128)', shortLabel: '极低' },
+          THINKING_OPTION_MAP.low,
+          THINKING_OPTION_MAP.medium,
+          THINKING_OPTION_MAP.high,
+          THINKING_OPTION_MAP.max,
+        ];
+      }
+      return pickThinkingOptions([
+        'auto',
+        'off',
+        'minimal',
+        'low',
+        'medium',
+        'high',
+        'max',
+      ]);
+    }
+    if (/^gemini-3/.test(m)) {
+      if (m.includes('pro')) {
+        return pickThinkingOptions(['auto', 'low', 'medium', 'high']);
+      }
+      return pickThinkingOptions(['auto', 'minimal', 'low', 'medium', 'high']);
+    }
+    if (/^gemini-[4-9]/.test(m)) {
+      return pickThinkingOptions(['auto', 'low', 'medium', 'high', 'max']);
+    }
+    return pickThinkingOptions([
+      'auto',
+      'off',
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'max',
+    ]);
+  }
+
+  const m = model.trim().toLowerCase();
+
+  if (providerId === 'deepseek') {
+    return pickThinkingOptions(['auto', 'off', 'low', 'high', 'max']);
+  }
+
+  if (providerId === 'qwen' || providerId === 'siliconflow') {
+    return pickThinkingOptions(['auto', 'off', 'low', 'medium', 'high', 'max']);
+  }
+
+  if (providerId === 'zhipu') {
+    const isGlm52Plus = /glm-5\.[2-9]/i.test(m) || /glm-[6-9]/i.test(m);
+    if (isGlm52Plus) {
+      return pickThinkingOptions([
+        'auto',
+        'off',
+        'low',
+        'medium',
+        'high',
+        'max',
+      ]);
+    }
+    return [
+      THINKING_OPTION_MAP.auto,
+      THINKING_OPTION_MAP.off,
+      { value: 'high', label: '开启思考', shortLabel: '开启' },
+    ];
+  }
+
+  if (providerId === 'kimi') {
+    if (/kimi-k3/i.test(m)) {
+      return pickThinkingOptions(['auto', 'low', 'medium', 'high', 'max']);
+    }
+    return [
+      THINKING_OPTION_MAP.auto,
+      THINKING_OPTION_MAP.off,
+      { value: 'high', label: '开启思考', shortLabel: '开启' },
+    ];
+  }
+
+  if (providerId === 'doubao') {
+    return [
+      THINKING_OPTION_MAP.auto,
+      THINKING_OPTION_MAP.off,
+      { value: 'high', label: '开启思考', shortLabel: '开启' },
+    ];
+  }
+
+  return pickThinkingOptions(['auto', 'off', 'low', 'medium', 'high', 'max']);
+}
+
+export function resolveEffectiveThinkingMode(
+  providerId: ProviderPresetId | undefined,
+  model: string,
+  mode: ThinkingMode | undefined,
+  baseUrl = ''
+): ThinkingMode {
+  const raw = mode ?? 'auto';
+  const options = getThinkingOptionsForModel(providerId, model, baseUrl);
+  if (options.some((opt) => opt.value === raw)) {
+    return raw;
+  }
+
+  const values = new Set(options.map((o) => o.value));
+  const fallbacks: Record<ThinkingMode, ThinkingMode[]> = {
+    auto: ['auto'],
+    off: ['off', 'minimal', 'low', 'auto'],
+    minimal: ['minimal', 'low', 'off', 'auto'],
+    low: ['low', 'minimal', 'medium', 'auto'],
+    medium: ['medium', 'high', 'low', 'auto'],
+    high: ['high', 'max', 'medium', 'auto'],
+    max: ['max', 'high', 'medium', 'auto'],
+  };
+  for (const candidate of fallbacks[raw]) {
+    if (values.has(candidate)) return candidate;
+  }
+  return options[0]?.value ?? 'auto';
+}
+
 /**
  * Map unified ThinkingMode to Gemini native `generationConfig.thinkingConfig`.
  */
@@ -242,26 +400,30 @@ export function buildGeminiThinkingConfig(
     return undefined;
   }
 
-  // Gemma 4 supports MINIMAL (off/low) and HIGH (medium/high)
+  // Gemma 4 supports MINIMAL (off/minimal/low) and HIGH (medium/high/max)
   if (/^gemma-4/.test(m)) {
-    return mode === 'off' || mode === 'low'
+    return mode === 'off' || mode === 'minimal' || mode === 'low'
       ? { thinkingLevel: 'MINIMAL' }
       : { thinkingLevel: 'HIGH' };
   }
 
-  // Gemini 2.5 series uses thinkingBudget (Pro min 128; Flash allows 0)
+  // Gemini 2.5 series uses thinkingBudget (Pro min 128; Flash allows 0; max 24576)
   if (/^gemini-2\.5/.test(m)) {
     if (mode === 'off') {
       return { thinkingBudget: m.includes('pro') ? 128 : 0 };
     }
+    if (mode === 'minimal') {
+      return { thinkingBudget: m.includes('pro') ? 128 : 512 };
+    }
     if (mode === 'low') return { thinkingBudget: 1024 };
     if (mode === 'medium') return { thinkingBudget: 4096 };
-    return { thinkingBudget: 16384 };
+    if (mode === 'high') return { thinkingBudget: 16384 };
+    return { thinkingBudget: 24576 };
   }
 
   // Gemini 3 series uses thinkingLevel (Pro min LOW; Flash allows MINIMAL)
   if (/^gemini-3/.test(m)) {
-    if (mode === 'off') {
+    if (mode === 'off' || mode === 'minimal') {
       return { thinkingLevel: m.includes('pro') ? 'LOW' : 'MINIMAL' };
     }
     if (mode === 'low') return { thinkingLevel: 'LOW' };
@@ -271,13 +433,17 @@ export function buildGeminiThinkingConfig(
 
   // Gemini 4+ uses thinkingLevel ONLY (never thinkingBudget, never MINIMAL)
   if (/^gemini-[4-9]/.test(m)) {
-    if (mode === 'off' || mode === 'low') return { thinkingLevel: 'LOW' };
+    if (mode === 'off' || mode === 'minimal' || mode === 'low') {
+      return { thinkingLevel: 'LOW' };
+    }
     if (mode === 'medium') return { thinkingLevel: 'MEDIUM' };
-    return { thinkingLevel: 'HIGH' };
+    if (mode === 'high') return { thinkingLevel: 'HIGH' };
+    return { thinkingLevel: 'XHIGH' };
   }
 
   // Other aliases (e.g. gemini-flash-latest / gemini-2.0-flash-thinking-exp)
   if (mode === 'off') return { thinkingBudget: 0 };
+  if (mode === 'minimal') return { thinkingLevel: 'MINIMAL' };
   if (mode === 'low') return { thinkingLevel: 'LOW' };
   if (mode === 'medium') return { thinkingLevel: 'MEDIUM' };
   return { thinkingLevel: 'HIGH' };
@@ -297,42 +463,62 @@ export function buildOpenAIThinkingParams(
 
   if (providerId === 'deepseek') {
     if (mode === 'off') return { thinking: { type: 'disabled' } };
-    if (mode === 'low') {
+    if (mode === 'minimal' || mode === 'low') {
       return { thinking: { type: 'enabled' }, reasoning_effort: 'low' };
     }
-    if (mode === 'medium') return { thinking: { type: 'enabled' } };
-    return { thinking: { type: 'enabled' }, reasoning_effort: 'high' };
+    if (mode === 'medium' || mode === 'high') {
+      return { thinking: { type: 'enabled' }, reasoning_effort: 'high' };
+    }
+    return { thinking: { type: 'enabled' }, reasoning_effort: 'max' };
   }
 
   if (providerId === 'qwen' || providerId === 'siliconflow') {
     if (mode === 'off') return { enable_thinking: false };
+    if (mode === 'minimal') return { enable_thinking: true, thinking_budget: 512 };
     if (mode === 'low') return { enable_thinking: true, thinking_budget: 1024 };
     if (mode === 'medium') {
       return { enable_thinking: true, thinking_budget: 4096 };
     }
-    return { enable_thinking: true, thinking_budget: 16384 };
+    if (mode === 'high') {
+      return { enable_thinking: true, thinking_budget: 16384 };
+    }
+    return { enable_thinking: true, thinking_budget: 24576 };
   }
 
   if (providerId === 'zhipu') {
     const isGlm52Plus = /glm-5\.[2-9]/i.test(m) || /glm-[6-9]/i.test(m);
     if (mode === 'off') return { thinking: { type: 'disabled' } };
-    if (mode === 'low') {
+    if (mode === 'minimal' || mode === 'low') {
       return {
         thinking: { type: 'enabled' },
         ...(isGlm52Plus ? { reasoning_effort: 'low' } : {}),
       };
     }
-    if (mode === 'medium') return { thinking: { type: 'enabled' } };
+    if (mode === 'medium') {
+      return {
+        thinking: { type: 'enabled' },
+        ...(isGlm52Plus ? { reasoning_effort: 'medium' } : {}),
+      };
+    }
+    if (mode === 'high') {
+      return {
+        thinking: { type: 'enabled' },
+        ...(isGlm52Plus ? { reasoning_effort: 'high' } : {}),
+      };
+    }
     return {
       thinking: { type: 'enabled' },
-      ...(isGlm52Plus ? { reasoning_effort: 'high' } : {}),
+      ...(isGlm52Plus ? { reasoning_effort: 'max' } : {}),
     };
   }
 
   if (providerId === 'kimi') {
     if (/kimi-k3/i.test(m)) {
-      if (mode === 'off' || mode === 'low') return { reasoning_effort: 'low' };
-      if (mode === 'medium') return { reasoning_effort: 'high' };
+      if (mode === 'off' || mode === 'minimal' || mode === 'low') {
+        return { reasoning_effort: 'low' };
+      }
+      if (mode === 'medium') return { reasoning_effort: 'medium' };
+      if (mode === 'high') return { reasoning_effort: 'high' };
       return { reasoning_effort: 'max' };
     }
     if (mode === 'off') return { thinking: { type: 'disabled' } };
@@ -346,9 +532,11 @@ export function buildOpenAIThinkingParams(
 
   // Custom / OpenAI-compatible Gemini / OpenRouter / generic OpenAI endpoints
   if (mode === 'off') return { reasoning_effort: 'none' };
+  if (mode === 'minimal') return { reasoning_effort: 'minimal' };
   if (mode === 'low') return { reasoning_effort: 'low' };
   if (mode === 'medium') return { reasoning_effort: 'medium' };
-  return { reasoning_effort: 'high' };
+  if (mode === 'high') return { reasoning_effort: 'high' };
+  return { reasoning_effort: 'xhigh' };
 }
 
 /**
@@ -360,7 +548,14 @@ export function describeThinkingBehavior(
   mode: ThinkingMode,
   baseUrl = ''
 ): { badge: string; hint: string } {
-  if (mode === 'auto') {
+  const effectiveMode = resolveEffectiveThinkingMode(
+    providerId,
+    model,
+    mode,
+    baseUrl
+  );
+
+  if (effectiveMode === 'auto') {
     return {
       badge: '默认策略',
       hint: '不额外注入思考参数，按模型默认策略自适应推理。',
@@ -370,7 +565,7 @@ export function describeThinkingBehavior(
   const m = normalizeGeminiModelId(model).toLowerCase();
 
   if (isGeminiNativeProvider(providerId, baseUrl)) {
-    const tc = buildGeminiThinkingConfig(model, mode);
+    const tc = buildGeminiThinkingConfig(model, effectiveMode);
     if (!tc) {
       return {
         badge: '标准推理',
@@ -378,7 +573,7 @@ export function describeThinkingBehavior(
       };
     }
     if (tc.thinkingBudget !== undefined) {
-      if (m.includes('pro') && mode === 'off') {
+      if (m.includes('pro') && effectiveMode === 'minimal') {
         return {
           badge: 'budget=128',
           hint: 'Gemini 2.5 Pro 最低保留 128 tokens 思考预算（不可完全关闭）。',
@@ -402,15 +597,6 @@ export function describeThinkingBehavior(
           hint: 'Gemma 4 仅支持关闭 (MINIMAL) 与开启 (HIGH) 两档。',
         };
       }
-      if (
-        (/^gemini-[4-9]/.test(m) || (/^gemini-3/.test(m) && m.includes('pro'))) &&
-        mode === 'off'
-      ) {
-        return {
-          badge: 'level=LOW',
-          hint: '该模型不支持完全关闭思考，已自动降至最低档 LOW。',
-        };
-      }
       return {
         badge: `level=${tc.thinkingLevel}`,
         hint: `原生思考等级 ${tc.thinkingLevel}，平衡延迟与规划准确度。`,
@@ -418,7 +604,7 @@ export function describeThinkingBehavior(
     }
   }
 
-  const params = buildOpenAIThinkingParams(providerId, model, mode);
+  const params = buildOpenAIThinkingParams(providerId, model, effectiveMode);
   if (typeof params.enable_thinking === 'boolean') {
     if (!params.enable_thinking) {
       return {
@@ -438,13 +624,19 @@ export function describeThinkingBehavior(
       typeof params.reasoning_effort === 'string'
         ? ` · ${params.reasoning_effort}`
         : '';
+    if (providerId === 'deepseek') {
+      return {
+        badge: `thinking:${tType}${effort}`,
+        hint: 'DeepSeek 适配关闭 / 低 (low) / 高 (high) / 极致 (max) 档位；若旧端点返回 400 将自动回退。',
+      };
+    }
     return {
       badge: `thinking:${tType}${effort}`,
       hint: '按厂商兼容参数调节思考开关，若当前模型报错 400 会自动回退。',
     };
   }
 
-  const effort = String(params.reasoning_effort ?? mode);
+  const effort = String(params.reasoning_effort ?? effectiveMode);
   return {
     badge: `effort=${effort}`,
     hint: '通过 reasoning_effort 传递推理深度，不兼容时自动回退默认请求。',
@@ -526,6 +718,12 @@ export function parseAndValidateDiagnosis(
   extras?: {
     thinkingMode?: ThinkingMode;
     thoughtTokens?: number;
+    resolvedModel?: string;
+    latencyMs?: number;
+    fallbackNote?: string;
+    sourceSessionCount?: number;
+    sourceTotalQuestions?: number;
+    sourceLastSessionAt?: number;
   }
 ): AIDiagnosisResult {
   const parsed = extractJsonFromModelOutput(rawText) as Record<string, unknown>;
@@ -624,6 +822,20 @@ export function parseAndValidateDiagnosis(
     next_stage: nextStage,
     providerName,
     model,
+    ...(extras?.resolvedModel ? { resolvedModel: extras.resolvedModel } : {}),
+    ...(typeof extras?.latencyMs === 'number' && extras.latencyMs >= 0
+      ? { latencyMs: extras.latencyMs }
+      : {}),
+    ...(extras?.fallbackNote ? { fallbackNote: extras.fallbackNote } : {}),
+    ...(typeof extras?.sourceSessionCount === 'number'
+      ? { sourceSessionCount: extras.sourceSessionCount }
+      : {}),
+    ...(typeof extras?.sourceTotalQuestions === 'number'
+      ? { sourceTotalQuestions: extras.sourceTotalQuestions }
+      : {}),
+    ...(typeof extras?.sourceLastSessionAt === 'number'
+      ? { sourceLastSessionAt: extras.sourceLastSessionAt }
+      : {}),
     ...(extras?.thinkingMode ? { thinkingMode: extras.thinkingMode } : {}),
     ...(typeof extras?.thoughtTokens === 'number' && extras.thoughtTokens > 0
       ? { thoughtTokens: extras.thoughtTokens }
@@ -632,12 +844,13 @@ export function parseAndValidateDiagnosis(
 }
 
 /**
- * Extract final visible text (ignoring `thought: true` parts) and thought tokens from Gemini `generateContent` response.
+ * Extract final visible text (ignoring `thought: true` parts), resolved model, and thought tokens from Gemini `generateContent` response.
  */
 export function extractGeminiResponseContent(data: unknown): {
   text: string;
   thoughtTokens?: number;
   finishReason?: string;
+  resolvedModel?: string;
 } {
   const obj = (data && typeof data === 'object' ? data : {}) as Record<
     string,
@@ -680,21 +893,28 @@ export function extractGeminiResponseContent(data: unknown): {
       ? firstCandidate.finishReason
       : undefined;
 
+  const resolvedModel =
+    typeof obj.modelVersion === 'string' && obj.modelVersion.trim()
+      ? obj.modelVersion.trim()
+      : undefined;
+
   return {
     text: textChunks.join('').trim(),
     thoughtTokens,
     finishReason,
+    resolvedModel,
   };
 }
 
 /**
- * Extract visible text, reasoning token count, and finish reason from OpenAI Chat Completions response.
+ * Extract visible text, resolved model, reasoning token count, and finish reason from OpenAI Chat Completions response.
  */
 export function extractOpenAIResponseContent(data: unknown): {
   text: string;
   thoughtTokens?: number;
   finishReason?: string;
   hasReasoningOnly?: boolean;
+  resolvedModel?: string;
 } {
   const obj = (data && typeof data === 'object' ? data : {}) as Record<
     string,
@@ -753,11 +973,17 @@ export function extractOpenAIResponseContent(data: unknown): {
       ? firstChoice.finish_reason
       : undefined;
 
+  const resolvedModel =
+    typeof obj.model === 'string' && obj.model.trim()
+      ? obj.model.trim()
+      : undefined;
+
   return {
     text,
     thoughtTokens,
     finishReason,
     hasReasoningOnly: text.length === 0 && hasReasoningField,
+    resolvedModel,
   };
 }
 
@@ -870,7 +1096,7 @@ export function parseOpenAIModelsResponse(data: unknown): FetchedModelInfo[] {
   const nonChatRe =
     /embedding|rerank|whisper|tts|dall-e|flux|stable-diffusion|moderation|(?:^|\/)bge-|kolors|cosyvoice|fish-speech|wan2|cogview|text-search|text-similarity/i;
   const thinkingRe =
-    /reasoner|\br1\b|-r1|thinking|qwen3|qwq|\bo[134](-|$)|gpt-5|glm-(4\.[5-9]|[5-9])|kimi-k[23]|gemini-(2\.5|[3-9])|gemma-4/i;
+    /reasoner|\br1\b|-r1|thinking|deepseek-flash|deepseek-v4|deepseek-v3\.2|qwen3|qwq|\bo[134](-|$)|gpt-5|glm-(4\.[5-9]|[5-9])|kimi-k[23]|gemini-(2\.5|[3-9])|gemma-4/i;
 
   const seen = new Set<string>();
   const parsed: FetchedModelInfo[] = [];
@@ -953,11 +1179,16 @@ function extractApiErrorDetail(bodyText: string): string {
   return trimmed.slice(0, 180).replace(/\s+/g, ' ').trim();
 }
 
-function mapHttpError(status: number, bodyText: string): string {
+export function mapHttpError(status: number, bodyText: string): string {
   const snippet = extractApiErrorDetail(bodyText);
   if (
-    /API_KEY_INVALID|API key not valid/i.test(bodyText)
+    /User location is not supported|location is not supported|not available in your country/i.test(
+      bodyText
+    )
   ) {
+    return `地区受限 (HTTP ${status})：Google AI Studio 不支持当前 VPN 出口地区（常见如香港节点）。请在 Karing 中切换至美国、日本、新加坡或台湾节点，并开启 TUN 模式 / 将 generativelanguage.googleapis.com 加入代理规则后重试。`;
+  }
+  if (/API_KEY_INVALID|API key not valid/i.test(bodyText)) {
     return `API Key 无效 (HTTP ${status})：请检查 Google AI Studio 密钥是否复制完整或已启用。`;
   }
   if (status === 400) {
@@ -992,6 +1223,9 @@ function mapHttpError(status: number, bodyText: string): string {
 function isThinkingParamError(status: number, bodyText: string): boolean {
   if (status !== 400) return false;
   if (/API_KEY_INVALID|API key not valid/i.test(bodyText)) return false;
+  if (/User location is not supported|location is not supported/i.test(bodyText)) {
+    return false;
+  }
   return /thinking|reasoning|thinkingConfig|thinking_budget|thinkingBudget|thinkingLevel|enable_thinking|responseMimeType|response_mime_type|systemInstruction|unknown.*field|unsupported.*parameter|invalid.*argument|extra_body/i.test(
     bodyText
   );
@@ -1023,6 +1257,197 @@ function mergeAbortSignals(
       externalSignal?.removeEventListener('abort', onExternalAbort);
     },
   };
+}
+
+interface CapacitorHttpPlugin {
+  request: (opts: {
+    url: string;
+    method?: string;
+    headers?: Record<string, string>;
+    data?: unknown;
+    connectTimeout?: number;
+    readTimeout?: number;
+  }) => Promise<{
+    status: number;
+    headers?: Record<string, string>;
+    data: unknown;
+  }>;
+}
+
+function getCapacitorHttpPlugin(): CapacitorHttpPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (
+    window as unknown as {
+      Capacitor?: {
+        Plugins?: { CapacitorHttp?: CapacitorHttpPlugin };
+      };
+    }
+  ).Capacitor;
+  const plugin = cap?.Plugins?.CapacitorHttp;
+  if (plugin && typeof plugin.request === 'function') {
+    return plugin;
+  }
+  return null;
+}
+
+function isCapacitorNative(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (
+    window as unknown as {
+      Capacitor?: { isNativePlatform?: () => boolean };
+    }
+  ).Capacitor;
+  return Boolean(cap?.isNativePlatform?.());
+}
+
+function normalizeHeaders(headers?: HeadersInit): Record<string, string> {
+  if (!headers) return {};
+  if (headers instanceof Headers) {
+    const rec: Record<string, string> = {};
+    headers.forEach((v, k) => {
+      rec[k] = v;
+    });
+    return rec;
+  }
+  if (Array.isArray(headers)) {
+    const rec: Record<string, string> = {};
+    for (const [k, v] of headers) {
+      rec[k] = v;
+    }
+    return rec;
+  }
+  return { ...headers };
+}
+
+async function resilientFetch(
+  url: string,
+  init: RequestInit
+): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (primaryErr) {
+    if (
+      init.signal?.aborted ||
+      (primaryErr instanceof Error && primaryErr.name === 'AbortError')
+    ) {
+      throw primaryErr;
+    }
+
+    const capHttp = getCapacitorHttpPlugin();
+    if (!capHttp) {
+      throw primaryErr;
+    }
+
+    const headers = normalizeHeaders(init.headers);
+    let data: unknown = undefined;
+    if (typeof init.body === 'string') {
+      try {
+        data = JSON.parse(init.body);
+      } catch {
+        data = init.body;
+      }
+    } else if (init.body !== undefined && init.body !== null) {
+      data = init.body;
+    }
+
+    const nativePromise = capHttp.request({
+      url,
+      method: (init.method ?? 'GET').toUpperCase(),
+      headers,
+      ...(data !== undefined ? { data } : {}),
+      connectTimeout: 25000,
+      readTimeout: 90000,
+    });
+
+    const signal = init.signal;
+    const nativeRes = await new Promise<{
+      status: number;
+      headers?: Record<string, string>;
+      data: unknown;
+    }>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        const abortErr = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        reject(abortErr);
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      nativePromise.then(
+        (res) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          resolve(res);
+        },
+        (fallbackErr) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          const msg1 =
+            primaryErr instanceof Error
+              ? primaryErr.message
+              : String(primaryErr);
+          const msg2 =
+            fallbackErr instanceof Error
+              ? fallbackErr.message
+              : String(fallbackErr);
+          reject(new Error(`${msg1}；原生回退失败：${msg2}`));
+        }
+      );
+    });
+
+    const responseBody =
+      typeof nativeRes.data === 'string'
+        ? nativeRes.data
+        : JSON.stringify(nativeRes.data ?? {});
+    const respHeaders = new Headers();
+    if (nativeRes.headers) {
+      for (const [k, v] of Object.entries(nativeRes.headers)) {
+        if (typeof v === 'string') {
+          try {
+            respHeaders.set(k, v);
+          } catch {
+            // Ignore restricted header names
+          }
+        }
+      }
+    }
+    if (!respHeaders.has('content-type')) {
+      respHeaders.set('content-type', 'application/json');
+    }
+    return new Response(responseBody, {
+      status: nativeRes.status || 200,
+      headers: respHeaders,
+    });
+  }
+}
+
+export function formatNetworkError(
+  err: unknown,
+  scene: 'models' | 'test' | 'diagnosis',
+  useGeminiNative: boolean
+): string {
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const native = isCapacitorNative();
+  if (useGeminiNative) {
+    if (native) {
+      return `无法连接 Google AI Studio（${rawMsg}）。若开启了 Karing VPN：请切换到美国/日本/新加坡节点（避开香港），确认已启用 TUN 模式并将 Numa / generativelanguage.googleapis.com 加入代理分流规则后重试。`;
+    }
+    return `无法连接 Google AI Studio（${rawMsg}）。若使用 Karing VPN 请切至美/日/新节点并开启 TUN 分流；若在网页端测试，部分网络或 CORS 也可能拦截直连。`;
+  }
+  const actionLabel =
+    scene === 'models' ? '抓取模型' : scene === 'test' ? '连通性测试' : 'AI 诊断';
+  return native
+    ? `${actionLabel}网络连接失败（${rawMsg}）。请检查当前网络、VPN 分流规则或接口地址。`
+    : `${actionLabel}请求被拦截或连接失败（若在网页端测试，部分接口可能限制浏览器 CORS，安装 Android APK 后可直连）：${rawMsg}`;
 }
 
 export interface FetchModelsResult {
@@ -1058,9 +1483,9 @@ export async function fetchProviderModels(
       const collected: FetchedModelInfo[] = [];
       let pageToken: string | undefined;
 
-      for (let page = 0; page < 2; page += 1) {
+      for (let page = 0; page < 5; page += 1) {
         const url = buildGeminiModelsUrl(effectiveConfig.baseUrl, pageToken);
-        const res = await fetch(url, {
+        const res = await resilientFetch(url, {
           method: 'GET',
           headers: {
             'x-goog-api-key': effectiveConfig.apiKey.trim(),
@@ -1112,7 +1537,7 @@ export async function fetchProviderModels(
     }
 
     const modelsUrl = buildModelsUrl(effectiveConfig.baseUrl);
-    const res = await fetch(modelsUrl, {
+    const res = await resilientFetch(modelsUrl, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${effectiveConfig.apiKey.trim()}`,
@@ -1163,15 +1588,15 @@ export async function fetchProviderModels(
       return {
         ok: false,
         models: [],
-        message: '抓取模型超时 (15s)，请检查网络或代理设置',
+        message: useGeminiNative
+          ? '抓取模型超时 (15s)：请检查 Karing VPN 节点（建议美/日/新）与 TUN 分流规则后重试'
+          : '抓取模型超时 (15s)，请检查网络或代理设置',
       };
     }
     return {
       ok: false,
       models: [],
-      message: `无法自动抓取模型（部分浏览器端接口可能限制 CORS，可直接手动输入或打包 APK 后直连）：${
-        err instanceof Error ? err.message : String(err)
-      }`,
+      message: formatNetworkError(err, 'models', useGeminiNative),
     };
   } finally {
     cleanup();
@@ -1182,6 +1607,7 @@ export interface ConnectionTestResult {
   ok: boolean;
   latencyMs: number;
   message: string;
+  resolvedModel?: string;
   thoughtTokens?: number;
   fallbackNote?: string;
 }
@@ -1196,7 +1622,12 @@ export async function testAIConnection(
   }
 
   const useGeminiNative = isGeminiNativeProvider(providerId, config.baseUrl);
-  const thinkingMode: ThinkingMode = config.thinkingMode ?? 'auto';
+  const thinkingMode = resolveEffectiveThinkingMode(
+    providerId,
+    config.model,
+    config.thinkingMode,
+    config.baseUrl
+  );
   const start = performance.now();
   const { signal, cleanup } = mergeAbortSignals(25000);
 
@@ -1213,7 +1644,7 @@ export async function testAIConnection(
         if (withThinking && thinkingConfig) {
           body.generationConfig = { thinkingConfig };
         }
-        return fetch(endpoint, {
+        return resilientFetch(endpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1264,16 +1695,20 @@ export async function testAIConnection(
         };
       }
 
+      const resolvedLabel = extracted.resolvedModel
+        ? `（实测模型 ${extracted.resolvedModel}）`
+        : '';
       const thoughtHint = extracted.thoughtTokens
-        ? `（思考 ${extracted.thoughtTokens} tok）`
+        ? `，思考 ${extracted.thoughtTokens} tok`
         : '';
       const fallbackSuffix = fallbackNote ? `；${fallbackNote}` : '';
       return {
         ok: true,
         latencyMs,
+        resolvedModel: extracted.resolvedModel,
         thoughtTokens: extracted.thoughtTokens,
         fallbackNote,
-        message: `连接成功 (${latencyMs} ms)，模型 ${modelId} 响应正常${thoughtHint}${fallbackSuffix}`,
+        message: `连接成功 (${latencyMs} ms)，请求 ${modelId} 响应正常${resolvedLabel}${thoughtHint}${fallbackSuffix}`,
       };
     }
 
@@ -1291,7 +1726,7 @@ export async function testAIConnection(
         messages: [{ role: 'user', content: 'Reply with OK.' }],
         ...(withThinking ? thinkingParams : {}),
       };
-      return fetch(endpoint, {
+      return resilientFetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1341,16 +1776,20 @@ export async function testAIConnection(
       };
     }
 
+    const resolvedLabel = extracted.resolvedModel
+      ? `（实测模型 ${extracted.resolvedModel}）`
+      : '';
     const thoughtHint = extracted.thoughtTokens
-      ? `（思考 ${extracted.thoughtTokens} tok）`
+      ? `，思考 ${extracted.thoughtTokens} tok`
       : '';
     const fallbackSuffix = fallbackNote ? `；${fallbackNote}` : '';
     return {
       ok: true,
       latencyMs,
+      resolvedModel: extracted.resolvedModel,
       thoughtTokens: extracted.thoughtTokens,
       fallbackNote,
-      message: `连接成功 (${latencyMs} ms)，模型 ${config.model.trim()} 响应正常${thoughtHint}${fallbackSuffix}`,
+      message: `连接成功 (${latencyMs} ms)，请求 ${config.model.trim()} 响应正常${resolvedLabel}${thoughtHint}${fallbackSuffix}`,
     };
   } catch (err) {
     const latencyMs = Math.round(performance.now() - start);
@@ -1358,15 +1797,15 @@ export async function testAIConnection(
       return {
         ok: false,
         latencyMs,
-        message: '连接超时 (25s)：请检查网络或代理设置',
+        message: useGeminiNative
+          ? '连接超时 (25s)：请检查 Karing VPN 节点（建议美/日/新）与 TUN 分流规则后重试'
+          : '连接超时 (25s)：请检查网络或代理设置',
       };
     }
     return {
       ok: false,
       latencyMs,
-      message: `网络请求被拦截或连接失败（若在网页端测试，部分接口可能限制浏览器 CORS，打包为 Android APK 后可直连）：${
-        err instanceof Error ? err.message : String(err)
-      }`,
+      message: formatNetworkError(err, 'test', useGeminiNative),
     };
   } finally {
     cleanup();
@@ -1446,7 +1885,22 @@ export async function requestAIDiagnosis(
     aiConfig.activeProvider,
     config.baseUrl
   );
-  const thinkingMode: ThinkingMode = config.thinkingMode ?? 'auto';
+  const thinkingMode = resolveEffectiveThinkingMode(
+    aiConfig.activeProvider,
+    config.model,
+    config.thinkingMode,
+    config.baseUrl
+  );
+  const start = performance.now();
+  const sourceSessionCount = sessions.length;
+  const sourceTotalQuestions = sessions.reduce(
+    (sum, s) => sum + (s.totalQuestions || s.records.length || 0),
+    0
+  );
+  const sourceLastSessionAt = sessions.reduce(
+    (max, s) => Math.max(max, s.finishedAt || s.startedAt || 0),
+    0
+  );
   const { signal, cleanup } = mergeAbortSignals(90000);
 
   try {
@@ -1492,7 +1946,7 @@ export async function requestAIDiagnosis(
                 : {}),
             };
 
-        return fetch(endpoint, {
+        return resilientFetch(endpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1503,6 +1957,7 @@ export async function requestAIDiagnosis(
         });
       };
 
+      let fallbackNote: string | undefined;
       let res = await postGeminiDiagnosis(true, true);
       if (!res.ok) {
         const firstErr = await res.text().catch(() => '');
@@ -1510,6 +1965,7 @@ export async function requestAIDiagnosis(
           const dropMime = /responseMimeType|response_mime_type|json/i.test(
             firstErr
           );
+          fallbackNote = '所选模型不支持当前思考参数，已自动回退默认模式';
           res = await postGeminiDiagnosis(false, !dropMime);
         } else {
           throw new Error(mapHttpError(res.status, firstErr));
@@ -1532,6 +1988,7 @@ export async function requestAIDiagnosis(
         throw new Error('Gemini 未返回有效诊断内容，请点击一键重试');
       }
 
+      const latencyMs = Math.round(performance.now() - start);
       return parseAndValidateDiagnosis(
         extracted.text,
         providerMeta.name,
@@ -1539,6 +1996,12 @@ export async function requestAIDiagnosis(
         {
           thinkingMode,
           thoughtTokens: extracted.thoughtTokens,
+          resolvedModel: extracted.resolvedModel,
+          latencyMs,
+          fallbackNote,
+          sourceSessionCount,
+          sourceTotalQuestions,
+          sourceLastSessionAt,
         }
       );
     }
@@ -1551,10 +2014,14 @@ export async function requestAIDiagnosis(
       thinkingMode
     );
     const isThinkingActive =
+      thinkingMode === 'minimal' ||
       thinkingMode === 'low' ||
       thinkingMode === 'medium' ||
       thinkingMode === 'high' ||
-      /(reasoner|\br1\b|-r1|thinking|^o[134])/i.test(config.model);
+      thinkingMode === 'max' ||
+      /(reasoner|\br1\b|-r1|thinking|deepseek-flash|deepseek-v4|^o[134])/i.test(
+        config.model
+      );
 
     const postOpenAIDiagnosis = async (withThinking: boolean) => {
       const body: Record<string, unknown> = {
@@ -1566,7 +2033,7 @@ export async function requestAIDiagnosis(
         ...(isThinkingActive ? {} : { temperature: 0.4 }),
         ...(withThinking ? thinkingParams : {}),
       };
-      return fetch(endpoint, {
+      return resilientFetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1577,10 +2044,12 @@ export async function requestAIDiagnosis(
       });
     };
 
+    let fallbackNote: string | undefined;
     let res = await postOpenAIDiagnosis(true);
     if (!res.ok && Object.keys(thinkingParams).length > 0) {
       const firstErr = await res.text().catch(() => '');
       if (isThinkingParamError(res.status, firstErr)) {
+        fallbackNote = '所选模型不支持当前思考参数，已自动回退默认模式';
         res = await postOpenAIDiagnosis(false);
       } else {
         throw new Error(mapHttpError(res.status, firstErr));
@@ -1603,6 +2072,7 @@ export async function requestAIDiagnosis(
       throw new Error('模型返回格式异常，缺少有效诊断正文');
     }
 
+    const latencyMs = Math.round(performance.now() - start);
     return parseAndValidateDiagnosis(
       extracted.text,
       providerMeta.name,
@@ -1610,11 +2080,28 @@ export async function requestAIDiagnosis(
       {
         thinkingMode,
         thoughtTokens: extracted.thoughtTokens,
+        resolvedModel: extracted.resolvedModel,
+        latencyMs,
+        fallbackNote,
+        sourceSessionCount,
+        sourceTotalQuestions,
+        sourceLastSessionAt,
       }
     );
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('AI 诊断超时 (90s)，请适当调低思考深度或检查网络后重试');
+      throw new Error(
+        useGeminiNative
+          ? 'AI 诊断超时 (90s)：请检查 Karing VPN 节点（建议美/日/新）与 TUN 分流规则，或适当调低思考深度后重试'
+          : 'AI 诊断超时 (90s)，请适当调低思考深度或检查网络后重试'
+      );
+    }
+    if (
+      err instanceof TypeError ||
+      (err instanceof Error &&
+        /Failed to fetch|NetworkError|Load failed|原生回退失败/i.test(err.message))
+    ) {
+      throw new Error(formatNetworkError(err, 'diagnosis', useGeminiNative));
     }
     throw err;
   } finally {

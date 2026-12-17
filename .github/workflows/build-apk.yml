@@ -52,17 +52,98 @@ jobs:
           npm install --legacy-peer-deps
           npm install react-is --legacy-peer-deps
           npm run build
-          printf '{"appId":"com.numa.mentalmath","appName":"Numa","webDir":"dist","plugins":{"CapacitorHttp":{"enabled":true}}}\n' > capacitor.config.json
+          printf '{"appId":"com.numa.mentalmath","appName":"Numa","webDir":"dist","plugins":{"CapacitorHttp":{"enabled":false}}}\n' > capacitor.config.json
 
-      - name: Build Android APK
+      - name: Build Signed Android Release APK
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
           APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 repository secret"
+            exit 1
+          fi
+
           npm install @capacitor/core@^8 @capacitor/cli@^8 @capacitor/android@^8 --legacy-peer-deps
           if [ ! -d "android" ]; then npx cap add android; fi
           npx cap sync android
+
+          # Apply Numa adaptive icons & launcher assets and clear Capacitor's default v24 foreground override
+          cp -r assets/android/res/. android/app/src/main/res/
+          rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
+
+          # Patch AndroidManifest.xml: allowBackup, cleartext traffic, and singleTask launchMode
+          node -e '
+            const fs = require("fs");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestPath, "utf8");
+
+            xml = xml.replace(/<application\b([\s\S]*?)>/, (full, attrs) => {
+              let next = attrs;
+              if (/\bandroid:allowBackup=/.test(next)) {
+                next = next.replace(/\bandroid:allowBackup="[^"]*"/, "android:allowBackup=\"true\"");
+              } else {
+                next += "\n        android:allowBackup=\"true\"";
+              }
+              if (/\bandroid:usesCleartextTraffic=/.test(next)) {
+                next = next.replace(/\bandroid:usesCleartextTraffic="[^"]*"/, "android:usesCleartextTraffic=\"true\"");
+              } else {
+                next += "\n        android:usesCleartextTraffic=\"true\"";
+              }
+              return `<application${next}>`;
+            });
+
+            xml = xml.replace(/<activity\b([\s\S]*?)>/, (full, attrs) => {
+              let next = attrs;
+              if (/\bandroid:launchMode=/.test(next)) {
+                next = next.replace(/\bandroid:launchMode="[^"]*"/, "android:launchMode=\"singleTask\"");
+              } else {
+                next += "\n            android:launchMode=\"singleTask\"";
+              }
+              return `<activity${next}>`;
+            });
+
+            fs.writeFileSync(manifestPath, xml);
+          '
+
+          # Patch MainActivity.java so back button at root moves task to background instead of killing process
+          cat <<'EOF' > android/app/src/main/java/com/numa/mentalmath/MainActivity.java
+          package com.numa.mentalmath;
+
+          import android.os.Bundle;
+          import androidx.activity.OnBackPressedCallback;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+            @Override
+            public void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                @Override
+                public void handleOnBackPressed() {
+                  if (MainActivity.this.getBridge() != null
+                      && MainActivity.this.getBridge().getWebView() != null
+                      && MainActivity.this.getBridge().getWebView().canGoBack()) {
+                    MainActivity.this.getBridge().getWebView().goBack();
+                  } else {
+                    moveTaskToBack(true);
+                  }
+                }
+              });
+            }
+          }
+          EOF
+
+          # Decode permanent keystore cleanly and remove after Gradle finishes
+          trap 'rm -f android/app/numa-release.jks' EXIT
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/numa-release.jks
+
+          # Inject SemVer versionCode/versionName and release signingConfig into android/app/build.gradle
           node -e '
             const fs = require("fs");
             const gradlePath = "android/app/build.gradle";
@@ -70,14 +151,49 @@ jobs:
             content = content
               .replace(/versionCode\s+\d+/, `versionCode ${process.env.VERSION_CODE}`)
               .replace(/versionName\s+"[^"]*"/, `versionName "${process.env.VERSION}"`);
+
+            if (!/\bsigningConfigs\b/.test(content)) {
+              const signingBlock = [
+                "    signingConfigs {",
+                "        release {",
+                "            storeFile file(\"numa-release.jks\")",
+                "            storePassword System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")",
+                "            keyAlias System.getenv(\"ANDROID_KEY_ALIAS\")",
+                "            keyPassword System.getenv(\"ANDROID_KEY_PASSWORD\")",
+                "        }",
+                "    }",
+                "    buildTypes {",
+              ].join("\n");
+              if (!/\bbuildTypes\s*\{/.test(content)) {
+                throw new Error("Could not locate buildTypes block in build.gradle");
+              }
+              content = content.replace(/\bbuildTypes\s*\{/, signingBlock);
+            }
+
+            if (!/signingConfig\s+signingConfigs\.release/.test(content)) {
+              const releasePattern = /(buildTypes\s*\{[\s\S]*?\brelease\s*\{)/;
+              if (!releasePattern.test(content)) {
+                throw new Error("Could not locate release block inside buildTypes");
+              }
+              content = content.replace(
+                releasePattern,
+                "$1\n            signingConfig signingConfigs.release"
+              );
+            }
+
             fs.writeFileSync(gradlePath, content);
           '
-          grep -E "versionCode|versionName" android/app/build.gradle
+          grep -E "versionCode|versionName|signingConfig" android/app/build.gradle
+
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
           cd ..
-          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          cp android/app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          rm -f android/app/numa-release.jks
+
+          # Verify APK certificate is our permanent release cert (not Android Debug)
+          keytool -printcert -jarfile "$APK_NAME" | head -n 15
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6

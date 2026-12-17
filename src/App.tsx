@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
 import type {
-  AIDiagnosisResult,
   AppSettings,
   LevelId,
   NumaState,
@@ -13,10 +13,16 @@ import type {
 } from './types/numa';
 import {
   buildSampleDemoData,
+  clearAllPersistedStorage,
   createBackupPayload,
+  createInitialState,
   DEFAULT_PLAN,
+  hasLocalStorageState,
+  loadActiveDrillDraft,
   loadNumaState,
   parseBackupPayload,
+  restoreStateFromIndexedDB,
+  saveActiveDrillDraft,
   saveNumaState,
 } from './engine/storage';
 import {
@@ -26,10 +32,17 @@ import {
 } from './engine/mathEngine';
 import {
   buildReviewQuestions,
+  computeDiagnosisEligibility,
   computePlacementRecommendation,
   computeTodayProgress,
   extractReviewQueue,
 } from './engine/analytics';
+import {
+  getProviderMeta,
+  requestAIDiagnosis,
+  testAIConnection,
+  type ConnectionTestResult,
+} from './engine/aiService';
 import { getLevelInfo } from './engine/tagCatalog';
 import { BottomNav } from './components/BottomNav';
 import { DrillSession, type ActiveDrillConfig } from './components/DrillSession';
@@ -40,6 +53,8 @@ import { SettingsView } from './components/SettingsView';
 
 export default function App() {
   const [state, setState] = useState<NumaState>(() => loadNumaState());
+  const hadLocalAtBootRef = useRef(hasLocalStorageState());
+  const [storageReady, setStorageReady] = useState(() => hadLocalAtBootRef.current);
   const [activeTab, setActiveTab] = useState<TabId>('train');
   const [activeDrill, setActiveDrill] = useState<ActiveDrillConfig | null>(() => {
     if (
@@ -52,8 +67,61 @@ export default function App() {
         questions: generatePlacementTest(),
       };
     }
+    const draft = loadActiveDrillDraft();
+    if (draft) {
+      return {
+        mode: draft.mode,
+        stageName: draft.stageName,
+        questions: draft.questions,
+        initialIndex: draft.index,
+        initialRecords: draft.records,
+        initialStartedAt: draft.startedAt,
+      };
+    }
     return null;
   });
+
+  const [diagnosisLoading, setDiagnosisLoading] = useState(false);
+  const [diagnosisError, setDiagnosisError] = useState<string | null>(null);
+  const [diagnosisNotice, setDiagnosisNotice] = useState<string | null>(null);
+  const [verifyingModel, setVerifyingModel] = useState(false);
+  const diagnosisInFlightRef = useRef(false);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  // Recover records & API config from IndexedDB mirror if WebView localStorage was cleared across installs
+  useEffect(() => {
+    if (hadLocalAtBootRef.current) return;
+    let cancelled = false;
+    void restoreStateFromIndexedDB()
+      .then((backup) => {
+        if (cancelled || !backup) return;
+        const backupHasData =
+          backup.sessions.length > 0 ||
+          backup.diagnoses.length > 0 ||
+          backup.placementCompleted ||
+          Object.values(backup.aiConfig.providers).some(
+            (p) => p.apiKey.trim().length > 0
+          );
+        if (!backupHasData) return;
+        setState((prev) => {
+          const currentIsEmpty =
+            prev.sessions.length === 0 &&
+            prev.diagnoses.length === 0 &&
+            !prev.placementCompleted &&
+            !Object.values(prev.aiConfig.providers).some(
+              (p) => p.apiKey.trim().length > 0
+            );
+          return currentIsEmpty ? backup : prev;
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setStorageReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Sync Tailwind dark class on <html>
   useEffect(() => {
@@ -65,10 +133,12 @@ export default function App() {
     }
   }, [state.settings.theme]);
 
-  // Persist to localStorage on every state update
+  // Persist to localStorage & IndexedDB once cold-start recovery check finishes
   useEffect(() => {
-    saveNumaState(state);
-  }, [state]);
+    if (storageReady) {
+      saveNumaState(state);
+    }
+  }, [state, storageReady]);
 
   // Native mobile behavior: always start at the top when switching tabs or drill screens
   useEffect(() => {
@@ -210,14 +280,6 @@ export default function App() {
     });
   }, []);
 
-  const handleApplyDiagnosis = useCallback((result: AIDiagnosisResult) => {
-    setState((prev) => ({
-      ...prev,
-      currentPlan: result.next_stage,
-      diagnoses: [result, ...prev.diagnoses],
-    }));
-  }, []);
-
   const handleSelectProvider = useCallback((id: ProviderPresetId) => {
     setState((prev) => ({
       ...prev,
@@ -230,19 +292,30 @@ export default function App() {
 
   const handleUpdateProviderConfig = useCallback(
     (id: ProviderPresetId, patch: Partial<ProviderConfig>) => {
-      setState((prev) => ({
-        ...prev,
-        aiConfig: {
-          ...prev.aiConfig,
-          providers: {
-            ...prev.aiConfig.providers,
-            [id]: {
-              ...prev.aiConfig.providers[id],
-              ...patch,
+      setState((prev) => {
+        const existing = prev.aiConfig.providers[id];
+        const touchesCredentialsOrTarget =
+          !('lastVerified' in patch) &&
+          (('model' in patch && patch.model !== existing.model) ||
+            ('baseUrl' in patch && patch.baseUrl !== existing.baseUrl) ||
+            ('apiKey' in patch && patch.apiKey !== existing.apiKey));
+        return {
+          ...prev,
+          aiConfig: {
+            ...prev.aiConfig,
+            providers: {
+              ...prev.aiConfig.providers,
+              [id]: {
+                ...existing,
+                ...patch,
+                ...(touchesCredentialsOrTarget
+                  ? { lastVerified: undefined }
+                  : {}),
+              },
             },
           },
-        },
-      }));
+        };
+      });
     },
     []
   );
@@ -264,6 +337,114 @@ export default function App() {
         },
       };
     });
+  }, []);
+
+  const handleVerifyCurrentModel =
+    useCallback(async (): Promise<ConnectionTestResult> => {
+      const snap = stateRef.current;
+      const activeId = snap.aiConfig.activeProvider;
+      const cfg = snap.aiConfig.providers[activeId];
+      setVerifyingModel(true);
+      try {
+        const res = await testAIConnection(cfg, activeId);
+        const requestedModel =
+          cfg.model.trim() || getProviderMeta(activeId).defaultModel;
+        setState((prev) => ({
+          ...prev,
+          aiConfig: {
+            ...prev.aiConfig,
+            providers: {
+              ...prev.aiConfig.providers,
+              [activeId]: {
+                ...prev.aiConfig.providers[activeId],
+                lastVerified: {
+                  ok: res.ok,
+                  testedAt: Date.now(),
+                  model: requestedModel,
+                  resolvedModel: res.resolvedModel,
+                  latencyMs: res.latencyMs,
+                  error: res.ok ? undefined : res.message,
+                },
+              },
+            },
+          },
+        }));
+        return res;
+      } finally {
+        setVerifyingModel(false);
+      }
+    }, []);
+
+  const handleRunDiagnosis = useCallback(async (overwriteLatest = false) => {
+    if (diagnosisInFlightRef.current) return;
+    const snap = stateRef.current;
+    const eligibility = computeDiagnosisEligibility(
+      snap.sessions,
+      snap.diagnoses[0] ?? null
+    );
+    if (!overwriteLatest && !eligibility.canGenerateNew) {
+      setDiagnosisError(eligibility.hint);
+      return;
+    }
+
+    diagnosisInFlightRef.current = true;
+    setDiagnosisLoading(true);
+    setDiagnosisError(null);
+    setDiagnosisNotice(null);
+    const activeProviderAtStart = snap.aiConfig.activeProvider;
+
+    try {
+      const result = await requestAIDiagnosis(
+        snap.aiConfig,
+        snap.sessions,
+        snap.currentPlan
+      );
+
+      setState((prev) => {
+        const nextDiagnoses =
+          overwriteLatest && prev.diagnoses.length > 0
+            ? [result, ...prev.diagnoses.slice(1)]
+            : [result, ...prev.diagnoses];
+        const prevCfg = prev.aiConfig.providers[activeProviderAtStart];
+        return {
+          ...prev,
+          currentPlan: result.next_stage,
+          diagnoses: nextDiagnoses,
+          aiConfig: {
+            ...prev.aiConfig,
+            providers: {
+              ...prev.aiConfig.providers,
+              [activeProviderAtStart]: {
+                ...prevCfg,
+                lastVerified: {
+                  ok: true,
+                  testedAt: Date.now(),
+                  model: prevCfg.model.trim() || result.model,
+                  resolvedModel: result.resolvedModel,
+                  latencyMs: result.latencyMs,
+                },
+              },
+            },
+          },
+        };
+      });
+
+      const modelLabel = result.resolvedModel ?? result.model;
+      const latencyLabel =
+        typeof result.latencyMs === 'number' ? ` · ${result.latencyMs}ms` : '';
+      setDiagnosisNotice(
+        `${overwriteLatest ? '已覆盖重算诊断档案' : '新阶段 AI 诊断已就绪'}（${modelLabel}${latencyLabel}）`
+      );
+    } catch (err) {
+      setDiagnosisError(
+        err instanceof Error
+          ? err.message
+          : 'AI 诊断请求失败，请检查网络或配置'
+      );
+    } finally {
+      diagnosisInFlightRef.current = false;
+      setDiagnosisLoading(false);
+    }
   }, []);
 
   const handleExportBackup = useCallback(
@@ -290,6 +471,9 @@ export default function App() {
   }, []);
 
   const handleResetAllData = useCallback(() => {
+    saveActiveDrillDraft(null);
+    setDiagnosisError(null);
+    setDiagnosisNotice(null);
     setState((prev) => ({
       ...prev,
       sessions: [],
@@ -299,6 +483,14 @@ export default function App() {
       estimatedLevel: 'L1',
       resolvedReviewMap: {},
     }));
+  }, []);
+
+  const handleFactoryReset = useCallback(() => {
+    void clearAllPersistedStorage();
+    setActiveDrill(null);
+    setDiagnosisError(null);
+    setDiagnosisNotice(null);
+    setState(createInitialState());
   }, []);
 
   const handleLoadDemoData = useCallback(() => {
@@ -323,9 +515,14 @@ export default function App() {
               updateSettings({ autoJudge: !state.settings.autoJudge })
             }
             onComplete={handleSessionComplete}
-            onExit={() => setActiveDrill(null)}
+            onDraftChange={saveActiveDrillDraft}
+            onExit={() => {
+              saveActiveDrillDraft(null);
+              setActiveDrill(null);
+            }}
             onRestart={handleRestartDrill}
             onGoToPlanDiagnosis={() => {
+              saveActiveDrillDraft(null);
               setActiveDrill(null);
               setActiveTab('plan');
             }}
@@ -333,6 +530,49 @@ export default function App() {
         ) : (
           <>
             <main className="min-h-dvh">
+              {activeTab !== 'plan' &&
+                (diagnosisLoading || diagnosisNotice || diagnosisError) && (
+                  <div className="px-5 pt-[max(0.75rem,env(safe-area-inset-top))] -mb-2">
+                    <div className="rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs numa-pop-in">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {diagnosisLoading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2563EB] shrink-0" />
+                        ) : diagnosisError ? (
+                          <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        )}
+                        <span className="truncate text-[#09090B] dark:text-[#FAFAFA]">
+                          {diagnosisLoading
+                            ? '后台正在运行 AI 深度诊断...'
+                            : diagnosisError ?? diagnosisNotice}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('plan')}
+                          className="px-2 py-1 rounded-md bg-[#F4F4F5] dark:bg-[#1C1C20] font-medium text-[#2563EB] dark:text-[#60A5FA]"
+                        >
+                          查看
+                        </button>
+                        {!diagnosisLoading && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDiagnosisError(null);
+                              setDiagnosisNotice(null);
+                            }}
+                            className="text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
+                          >
+                            关闭
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
               {activeTab === 'train' && (
                 <TrainView
                   theme={state.settings.theme}
@@ -366,9 +606,18 @@ export default function App() {
                   sessions={state.sessions}
                   aiConfig={state.aiConfig}
                   todayProgress={todayProgress}
+                  diagnosisLoading={diagnosisLoading}
+                  diagnosisError={diagnosisError}
+                  diagnosisNotice={diagnosisNotice}
+                  verifyingModel={verifyingModel}
                   onStartPlacement={handleStartPlacement}
                   onStartPlanDrill={handleStartPlanDrill}
-                  onApplyDiagnosis={handleApplyDiagnosis}
+                  onRunDiagnosis={handleRunDiagnosis}
+                  onVerifyCurrentModel={handleVerifyCurrentModel}
+                  onDismissNotice={() => {
+                    setDiagnosisNotice(null);
+                    setDiagnosisError(null);
+                  }}
                   onChangeThinkingMode={handleChangeThinkingMode}
                   onOpenSettings={() => setActiveTab('settings')}
                 />
@@ -398,6 +647,7 @@ export default function App() {
                   onExportBackup={handleExportBackup}
                   onImportBackup={handleImportBackup}
                   onResetAllData={handleResetAllData}
+                  onFactoryReset={handleFactoryReset}
                 />
               )}
             </main>

@@ -98,7 +98,14 @@ export interface AIStagePlan {
   weights: TagWeight[];
 }
 
-export type ThinkingMode = 'auto' | 'off' | 'low' | 'medium' | 'high';
+export type ThinkingMode =
+  | 'auto'
+  | 'off'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'max';
 
 export interface FetchedModelInfo {
   id: string;
@@ -115,6 +122,12 @@ export interface AIDiagnosisResult {
   next_stage: AIStagePlan;
   providerName: string;
   model: string;
+  resolvedModel?: string;
+  latencyMs?: number;
+  fallbackNote?: string;
+  sourceSessionCount?: number;
+  sourceTotalQuestions?: number;
+  sourceLastSessionAt?: number;
   thinkingMode?: ThinkingMode;
   thoughtTokens?: number;
 }
@@ -129,12 +142,33 @@ export type ProviderPresetId =
   | 'siliconflow'
   | 'custom';
 
+export interface ProviderVerificationState {
+  ok: boolean;
+  testedAt: number;
+  model: string;
+  resolvedModel?: string;
+  latencyMs?: number;
+  replyPreview?: string;
+  error?: string;
+}
+
 export interface ProviderConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
   thinkingMode?: ThinkingMode;
   fetchedModels?: FetchedModelInfo[];
+  lastVerified?: ProviderVerificationState;
+}
+
+export interface ActiveDrillDraft {
+  mode: SessionMode;
+  stageName: string;
+  questions: Question[];
+  index: number;
+  records: AttemptRecord[];
+  startedAt: number;
+  savedAt: number;
 }
 
 export interface AIConfig {

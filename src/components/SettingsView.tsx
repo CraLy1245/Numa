@@ -27,10 +27,11 @@ import {
   describeThinkingBehavior,
   fetchProviderModels,
   getProviderMeta,
+  getThinkingOptionsForModel,
   isGeminiNativeProvider,
   PROVIDER_PRESETS,
+  resolveEffectiveThinkingMode,
   testAIConnection,
-  THINKING_MODE_OPTIONS,
   type ConnectionTestResult,
   type FetchModelsResult,
 } from '../engine/aiService';
@@ -48,6 +49,7 @@ interface SettingsViewProps {
   onExportBackup: (includeKeys: boolean) => void;
   onImportBackup: (jsonText: string) => void;
   onResetAllData: () => void;
+  onFactoryReset: () => void;
 }
 
 const QUESTION_COUNTS = [10, 15, 20];
@@ -62,12 +64,13 @@ export function SettingsView({
   onExportBackup,
   onImportBackup,
   onResetAllData,
+  onFactoryReset,
 }: SettingsViewProps) {
   const activeId = aiConfig.activeProvider;
   const activeMeta = getProviderMeta(activeId);
   const activeCfg = aiConfig.providers[activeId];
   const fetchedModels = activeCfg.fetchedModels ?? [];
-  const thinkingMode: ThinkingMode = activeCfg.thinkingMode ?? 'auto';
+  const activeModel = activeCfg.model.trim() || activeMeta.defaultModel;
   const effectiveBaseUrl =
     activeCfg.baseUrl.trim() || activeMeta.defaultBaseUrl;
   const isCustomBaseUrl =
@@ -95,6 +98,7 @@ export function SettingsView({
     text: string;
   } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmFactoryReset, setConfirmFactoryReset] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const manualAbortRef = useRef<AbortController | null>(null);
@@ -111,15 +115,36 @@ export function SettingsView({
   const latestCfgRef = useRef(activeCfg);
   latestCfgRef.current = activeCfg;
 
+  const thinkingOptions = useMemo(
+    () =>
+      getThinkingOptionsForModel(
+        activeId,
+        activeCfg.model,
+        effectiveBaseUrl
+      ),
+    [activeId, activeCfg.model, effectiveBaseUrl]
+  );
+
+  const effectiveThinkingMode: ThinkingMode = useMemo(
+    () =>
+      resolveEffectiveThinkingMode(
+        activeId,
+        activeCfg.model,
+        activeCfg.thinkingMode,
+        effectiveBaseUrl
+      ),
+    [activeId, activeCfg.model, activeCfg.thinkingMode, effectiveBaseUrl]
+  );
+
   const thinkingInfo = useMemo(
     () =>
       describeThinkingBehavior(
         activeId,
         activeCfg.model,
-        thinkingMode,
+        effectiveThinkingMode,
         effectiveBaseUrl
       ),
-    [activeId, activeCfg.model, thinkingMode, effectiveBaseUrl]
+    [activeId, activeCfg.model, effectiveThinkingMode, effectiveBaseUrl]
   );
 
   const filteredModels = useMemo(() => {
@@ -250,7 +275,18 @@ export function SettingsView({
   const handleTestConnection = async () => {
     setTesting(true);
     setTestResult(null);
+    const requestedModel = activeModel;
     const result = await testAIConnection(activeCfg, activeId);
+    onUpdateProviderConfig(activeId, {
+      lastVerified: {
+        ok: result.ok,
+        testedAt: Date.now(),
+        model: requestedModel,
+        resolvedModel: result.resolvedModel,
+        latencyMs: result.latencyMs,
+        error: result.ok ? undefined : result.message,
+      },
+    });
     setTestResult(result);
     setTesting(false);
   };
@@ -713,24 +749,24 @@ export function SettingsView({
           )}
         </div>
 
-        {/* Thinking Depth 5-Level Segmented Control */}
+        {/* Dynamic Model-Aware Thinking Depth Selector */}
         <div className="space-y-2 pt-1 border-t border-[#EAEAEA] dark:border-[#27272A]">
           <div className="flex items-center justify-between gap-2 pt-2">
             <span className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]">
               思考深度 (Thinking)
             </span>
-            <span className="px-2 py-0.5 rounded bg-[#F4F4F5] dark:bg-[#141417] text-[11px] font-num text-[#52525B] dark:text-[#A1A1AA]">
+            <span className="px-2 py-0.5 rounded bg-[#F4F4F5] dark:bg-[#141417] text-[11px] font-num text-[#52525B] dark:text-[#A1A1AA] truncate max-w-[190px]">
               {thinkingInfo.badge}
             </span>
           </div>
 
           <div
-            className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-[#F4F4F5] dark:bg-[#141417]"
+            className="flex items-center gap-1 p-1 rounded-xl bg-[#F4F4F5] dark:bg-[#141417]"
             role="radiogroup"
             aria-label="模型思考深度"
           >
-            {THINKING_MODE_OPTIONS.map((opt) => {
-              const selected = thinkingMode === opt.value;
+            {thinkingOptions.map((opt) => {
+              const selected = effectiveThinkingMode === opt.value;
               return (
                 <button
                   key={opt.value}
@@ -743,13 +779,13 @@ export function SettingsView({
                       thinkingMode: opt.value,
                     });
                   }}
-                  className={`h-8 rounded-lg text-xs font-medium transition-[background-color,color] duration-150 ${
+                  className={`flex-1 min-w-0 h-8 px-1 rounded-lg text-xs font-medium truncate transition-[background-color,color] duration-150 ${
                     selected
                       ? 'bg-white dark:bg-[#27272A] text-[#09090B] dark:text-[#FAFAFA]'
                       : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA]'
                   }`}
                 >
-                  {opt.label}
+                  {thinkingOptions.length >= 6 ? opt.shortLabel : opt.label}
                 </button>
               );
             })}
@@ -850,7 +886,7 @@ export function SettingsView({
           )}
         </button>
 
-        {testResult && (
+        {testResult ? (
           <div
             role="status"
             className={`rounded-xl border p-3.5 text-xs flex items-start gap-2.5 numa-pop-in ${
@@ -868,6 +904,38 @@ export function SettingsView({
               {testResult.message}
             </span>
           </div>
+        ) : (
+          activeCfg.lastVerified &&
+          activeCfg.lastVerified.model === activeModel && (
+            <div
+              className={`rounded-xl border p-3 text-xs flex items-start gap-2 ${
+                activeCfg.lastVerified.ok
+                  ? 'border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300'
+                  : 'border-rose-500/30 bg-rose-50/60 dark:bg-rose-950/20 text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              {activeCfg.lastVerified.ok ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              )}
+              <span className="leading-relaxed break-words font-num">
+                {activeCfg.lastVerified.ok
+                  ? `已实测可用 · ${
+                      activeCfg.lastVerified.resolvedModel ??
+                      activeCfg.lastVerified.model
+                    }${
+                      typeof activeCfg.lastVerified.latencyMs === 'number'
+                        ? ` · ${activeCfg.lastVerified.latencyMs}ms`
+                        : ''
+                    }（${new Date(activeCfg.lastVerified.testedAt).toLocaleString(
+                      'zh-CN',
+                      { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }
+                    )}）`
+                  : `上次实测失败：${activeCfg.lastVerified.error ?? '请检查配置与网络'}`}
+              </span>
+            </div>
+          )
         )}
       </section>
 
@@ -955,11 +1023,14 @@ export function SettingsView({
           </div>
         )}
 
-        <div className="pt-3 border-t border-[#EAEAEA] dark:border-[#27272A]">
+        <div className="pt-3 border-t border-[#EAEAEA] dark:border-[#27272A] space-y-2">
           {!confirmReset ? (
             <button
               type="button"
-              onClick={() => setConfirmReset(true)}
+              onClick={() => {
+                setConfirmFactoryReset(false);
+                setConfirmReset(true);
+              }}
               className="w-full h-10 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center justify-center gap-1.5 transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -985,7 +1056,7 @@ export function SettingsView({
                     setConfirmReset(false);
                     setBackupNotice({
                       ok: true,
-                      text: '已清空训练记录并重置为初始状态',
+                      text: '已清空训练记录并重置为初始状态（API Key 已保留）',
                     });
                   }}
                   className="h-10 rounded-xl bg-rose-600 text-white text-xs font-medium numa-press"
@@ -995,11 +1066,56 @@ export function SettingsView({
               </div>
             </div>
           )}
+
+          {!confirmFactoryReset ? (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmReset(false);
+                setConfirmFactoryReset(true);
+              }}
+              className="w-full h-10 rounded-xl border border-rose-500/25 text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>恢复出厂设置（重置全部数据与配置）</span>
+            </button>
+          ) : (
+            <div className="space-y-2 p-3 rounded-xl border border-rose-500/40 bg-rose-50/70 dark:bg-rose-950/30 numa-pop-in">
+              <p className="text-xs text-rose-700 dark:text-rose-300 text-center leading-relaxed">
+                将彻底清空训练记录、诊断档案、本地备份镜像、全部 API Key 及偏好设置，确定恢复出厂设置？
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmFactoryReset(false)}
+                  className="h-10 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] numa-press"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFactoryReset();
+                    setConfirmFactoryReset(false);
+                    setTestResult(null);
+                    setFetchResult(null);
+                    setBackupNotice({
+                      ok: true,
+                      text: '已恢复出厂设置，全部本地数据与 API 配置均已清除',
+                    });
+                  }}
+                  className="h-10 rounded-xl bg-rose-600 text-white text-xs font-medium numa-press"
+                >
+                  确认恢复出厂
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 
       <footer className="pt-1 text-center text-[11px] font-num tabular-nums text-[#A1A1AA] dark:text-[#71717A]">
-        Numa v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'} · 本地毫秒出题引擎
+        Numa v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0'} · 本地毫秒出题引擎
       </footer>
     </div>
   );

@@ -1,4 +1,5 @@
 import type {
+  ActiveDrillDraft,
   AIStagePlan,
   AttemptRecord,
   FetchedModelInfo,
@@ -6,6 +7,8 @@ import type {
   NumaBackupPayload,
   NumaState,
   ProviderPresetId,
+  ProviderVerificationState,
+  SessionMode,
   SessionRecord,
   TagId,
   ThinkingMode,
@@ -14,8 +17,28 @@ import { createDefaultAIConfig, PROVIDER_PRESETS } from './aiService';
 import { normalizeWeights } from './mathEngine';
 import { TAG_CATALOG } from './tagCatalog';
 
-const STORAGE_KEY = 'numa_app_state_v1';
-const VALID_THINKING_MODES: ThinkingMode[] = ['auto', 'off', 'low', 'medium', 'high'];
+export const STORAGE_KEY = 'numa_app_state_v1';
+export const DRILL_DRAFT_KEY = 'numa_active_drill_v1';
+const BACKUP_DB_NAME = 'numa_backup_db';
+const BACKUP_STORE_NAME = 'state_store';
+const BACKUP_RECORD_KEY = 'primary_state';
+const DRILL_DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const VALID_THINKING_MODES: ThinkingMode[] = [
+  'auto',
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'max',
+];
+const VALID_SESSION_MODES: SessionMode[] = [
+  'placement',
+  'plan',
+  'level',
+  'mistakes',
+  'review',
+];
 const LEGACY_GEMINI_OPENAI_RE =
   /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/openai\/?$/i;
 
@@ -27,6 +50,37 @@ export function sanitizeThinkingMode(val: unknown): ThinkingMode {
     return val as ThinkingMode;
   }
   return 'auto';
+}
+
+export function sanitizeLastVerified(
+  val: unknown
+): ProviderVerificationState | undefined {
+  if (!val || typeof val !== 'object') return undefined;
+  const rec = val as Record<string, unknown>;
+  if (
+    typeof rec.ok !== 'boolean' ||
+    typeof rec.testedAt !== 'number' ||
+    !Number.isFinite(rec.testedAt) ||
+    typeof rec.model !== 'string' ||
+    !rec.model.trim()
+  ) {
+    return undefined;
+  }
+  return {
+    ok: rec.ok,
+    testedAt: rec.testedAt,
+    model: rec.model.trim(),
+    ...(typeof rec.resolvedModel === 'string' && rec.resolvedModel.trim()
+      ? { resolvedModel: rec.resolvedModel.trim() }
+      : {}),
+    ...(typeof rec.latencyMs === 'number' && Number.isFinite(rec.latencyMs)
+      ? { latencyMs: rec.latencyMs }
+      : {}),
+    ...(typeof rec.replyPreview === 'string' && rec.replyPreview
+      ? { replyPreview: rec.replyPreview }
+      : {}),
+    ...(typeof rec.error === 'string' && rec.error ? { error: rec.error } : {}),
+  };
 }
 
 export function sanitizeFetchedModels(val: unknown): FetchedModelInfo[] {
@@ -96,14 +150,12 @@ export function createInitialState(): NumaState {
   };
 }
 
-export function loadNumaState(): NumaState {
+export function normalizeLoadedState(raw: unknown): NumaState {
   const initial = createInitialState();
-  if (typeof window === 'undefined' || !window.localStorage) return initial;
+  if (!raw || typeof raw !== 'object') return initial;
 
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return initial;
-    const parsed = JSON.parse(raw) as Partial<NumaState>;
+    const parsed = raw as Partial<NumaState>;
 
     // Merge providers safely so newly added presets always exist
     const mergedProviders = { ...initial.aiConfig.providers };
@@ -124,6 +176,7 @@ export function loadNumaState(): NumaState {
                 : preset.defaultModel,
             thinkingMode: sanitizeThinkingMode(saved.thinkingMode),
             fetchedModels: sanitizeFetchedModels(saved.fetchedModels),
+            lastVerified: sanitizeLastVerified(saved.lastVerified),
           };
         }
       }
@@ -163,6 +216,195 @@ export function loadNumaState(): NumaState {
   }
 }
 
+export function hasLocalStorageState(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return window.localStorage.getItem(STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function loadNumaState(): NumaState {
+  const initial = createInitialState();
+  if (typeof window === 'undefined' || !window.localStorage) return initial;
+
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return initial;
+    return normalizeLoadedState(JSON.parse(raw));
+  } catch {
+    return initial;
+  }
+}
+
+function openBackupDatabase(): Promise<IDBDatabase | null> {
+  if (
+    typeof window === 'undefined' ||
+    typeof indexedDB === 'undefined' ||
+    !indexedDB
+  ) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const request = indexedDB.open(BACKUP_DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(BACKUP_STORE_NAME)) {
+          db.createObjectStore(BACKUP_STORE_NAME);
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export function mirrorStateToIndexedDB(state: NumaState): void {
+  if (typeof window === 'undefined' || typeof indexedDB === 'undefined') return;
+  void openBackupDatabase().then((db) => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(BACKUP_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(BACKUP_STORE_NAME);
+      store.put(JSON.stringify(state), BACKUP_RECORD_KEY);
+      tx.oncomplete = () => db.close();
+      tx.onerror = () => db.close();
+      tx.onabort = () => db.close();
+    } catch {
+      db.close();
+    }
+  });
+}
+
+export async function restoreStateFromIndexedDB(): Promise<NumaState | null> {
+  const db = await openBackupDatabase();
+  if (!db) return null;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(BACKUP_STORE_NAME, 'readonly');
+      const store = tx.objectStore(BACKUP_STORE_NAME);
+      const req = store.get(BACKUP_RECORD_KEY);
+      req.onsuccess = () => {
+        const val = req.result;
+        db.close();
+        if (!val) {
+          resolve(null);
+          return;
+        }
+        try {
+          const parsed = typeof val === 'string' ? JSON.parse(val) : val;
+          resolve(normalizeLoadedState(parsed));
+        } catch {
+          resolve(null);
+        }
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+export function loadActiveDrillDraft(): ActiveDrillDraft | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(DRILL_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ActiveDrillDraft>;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof parsed.mode !== 'string' ||
+      !(VALID_SESSION_MODES as string[]).includes(parsed.mode) ||
+      !Array.isArray(parsed.questions) ||
+      parsed.questions.length === 0 ||
+      typeof parsed.index !== 'number' ||
+      !Number.isInteger(parsed.index) ||
+      parsed.index < 0 ||
+      parsed.index >= parsed.questions.length ||
+      !Array.isArray(parsed.records) ||
+      typeof parsed.startedAt !== 'number' ||
+      typeof parsed.savedAt !== 'number'
+    ) {
+      return null;
+    }
+    if (Date.now() - parsed.savedAt > DRILL_DRAFT_MAX_AGE_MS) {
+      window.localStorage.removeItem(DRILL_DRAFT_KEY);
+      return null;
+    }
+    return {
+      mode: parsed.mode as SessionMode,
+      stageName: typeof parsed.stageName === 'string' ? parsed.stageName : '心算训练',
+      questions: parsed.questions,
+      index: parsed.index,
+      records: parsed.records,
+      startedAt: parsed.startedAt,
+      savedAt: parsed.savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveDrillDraft(draft: ActiveDrillDraft | null): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (!draft) {
+      window.localStorage.removeItem(DRILL_DRAFT_KEY);
+    } else {
+      window.localStorage.setItem(DRILL_DRAFT_KEY, JSON.stringify(draft));
+    }
+  } catch {
+    // Quota exceeded or private browsing — fail silently
+  }
+}
+
+export async function clearAllPersistedStorage(): Promise<void> {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+      window.localStorage.removeItem(DRILL_DRAFT_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  const db = await openBackupDatabase();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(BACKUP_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(BACKUP_STORE_NAME);
+      store.delete(BACKUP_RECORD_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
 export function saveNumaState(state: NumaState): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
@@ -170,6 +412,7 @@ export function saveNumaState(state: NumaState): void {
   } catch {
     // Quota exceeded or private browsing — fail silently
   }
+  mirrorStateToIndexedDB(state);
 }
 
 export function createBackupPayload(
@@ -177,13 +420,12 @@ export function createBackupPayload(
   includeApiKeys = false
 ): NumaBackupPayload {
   const sanitizedProviders = { ...state.aiConfig.providers };
-  if (!includeApiKeys) {
-    for (const preset of PROVIDER_PRESETS) {
-      sanitizedProviders[preset.id] = {
-        ...sanitizedProviders[preset.id],
-        apiKey: '',
-      };
-    }
+  for (const preset of PROVIDER_PRESETS) {
+    const { lastVerified: _omitVerified, ...rest } = sanitizedProviders[preset.id];
+    sanitizedProviders[preset.id] = {
+      ...rest,
+      apiKey: includeApiKeys ? rest.apiKey : '',
+    };
   }
 
   return {
@@ -256,6 +498,9 @@ export function parseBackupPayload(
             incoming.fetchedModels !== undefined
               ? sanitizeFetchedModels(incoming.fetchedModels)
               : sanitizeFetchedModels(mergedProviders[preset.id].fetchedModels),
+          lastVerified: sanitizeLastVerified(
+            mergedProviders[preset.id].lastVerified
+          ),
         };
       }
     }
