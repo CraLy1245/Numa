@@ -20,6 +20,7 @@ jobs:
       - name: Build Web & Generate Config
         run: |
           npm install --legacy-peer-deps
+          npm install react-is --legacy-peer-deps
           npm run build
           printf '{"appId":"com.numa.mentalmath","appName":"Numa","webDir":"dist","plugins":{"CapacitorHttp":{"enabled":true}}}\n' > capacitor.config.json
 
