@@ -81,7 +81,9 @@ export function DrillSession({
 
     const interval = window.setInterval(() => {
       if (!lockedRef.current) {
-        setElapsedMs(Math.max(0, Math.round(performance.now() - questionStartRef.current)));
+        setElapsedMs(
+          Math.max(0, Math.round(performance.now() - questionStartRef.current))
+        );
       }
     }, 50);
 
@@ -152,7 +154,16 @@ export function DrillSession({
         }
       }, delay);
     },
-    [config.mode, config.stageName, currentQuestion, index, onComplete, records, soundFeedback, total]
+    [
+      config.mode,
+      config.stageName,
+      currentQuestion,
+      index,
+      onComplete,
+      records,
+      soundFeedback,
+      total,
+    ]
   );
 
   const handleDigit = useCallback(
@@ -160,9 +171,7 @@ export function DrillSession({
       if (lockedRef.current || !currentQuestion) return;
       if (input.length >= 10) return;
 
-      // Prevent redundant leading zeros like "00"
-      const next =
-        input === '0' ? digit : `${input}${digit}`;
+      const next = input === '0' ? digit : `${input}${digit}`;
       setInput(next);
       playFeedbackTone('tap', soundFeedback);
       triggerHaptic('light');
@@ -229,7 +238,14 @@ export function DrillSession({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [finishedSession, handleBackspace, handleClear, handleConfirm, handleDecimal, handleDigit]);
+  }, [
+    finishedSession,
+    handleBackspace,
+    handleClear,
+    handleConfirm,
+    handleDecimal,
+    handleDigit,
+  ]);
 
   // ────────── Session Summary Screen ──────────
   if (finishedSession) {
@@ -238,7 +254,7 @@ export function DrillSession({
     const mistakes = finishedSession.records.filter((r) => !r.isCorrect);
 
     return (
-      <div className="flex flex-col min-h-dvh bg-[#FAFAFA] dark:bg-[#000000]">
+      <div className="flex flex-col min-h-dvh bg-[#FAFAFA] dark:bg-[#000000] numa-view-in">
         <header className="pt-safe-bar border-b border-[#EAEAEA] dark:border-[#27272A]">
           <div className="flex items-center justify-between px-5 h-14">
             <span className="text-sm font-medium text-[#71717A] dark:text-[#A1A1AA]">
@@ -255,7 +271,7 @@ export function DrillSession({
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-5 py-6 space-y-6">
+        <main className="flex-1 overflow-y-auto px-5 py-6 space-y-5">
           <div>
             <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">
               {finishedSession.stageName}
@@ -372,7 +388,7 @@ export function DrillSession({
           <button
             type="button"
             onClick={onGoToPlanDiagnosis}
-            className="w-full h-12 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-sm font-medium flex items-center justify-center gap-2 transition-transform active:scale-[0.98]"
+            className="w-full h-12 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-sm font-medium flex items-center justify-center gap-2 numa-press"
           >
             <Sparkles className="w-4 h-4" />
             <span>前往 AI 诊断与阶段计划</span>
@@ -382,7 +398,7 @@ export function DrillSession({
             <button
               type="button"
               onClick={onRestart}
-              className="h-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] text-sm font-medium text-[#09090B] dark:text-[#FAFAFA] flex items-center justify-center gap-1.5 transition-colors hover:bg-[#F4F4F5] dark:hover:bg-[#18181B]"
+              className="h-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] text-sm font-medium text-[#09090B] dark:text-[#FAFAFA] flex items-center justify-center gap-1.5 hover:bg-[#F4F4F5] dark:hover:bg-[#18181B] numa-press"
             >
               <RotateCcw className="w-4 h-4" />
               <span>再来一组</span>
@@ -390,7 +406,7 @@ export function DrillSession({
             <button
               type="button"
               onClick={onExit}
-              className="h-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] text-sm font-medium text-[#71717A] dark:text-[#A1A1AA] flex items-center justify-center transition-colors hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
+              className="h-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] text-sm font-medium text-[#71717A] dark:text-[#A1A1AA] flex items-center justify-center hover:text-[#09090B] dark:hover:text-[#FAFAFA] numa-press"
             >
               返回训练
             </button>
@@ -401,8 +417,10 @@ export function DrillSession({
   }
 
   // ────────── Active Drill Screen ──────────
-  const progressPct = total > 0 ? Math.round(((index) / total) * 100) : 0;
-  const tagInfo = currentQuestion ? TAG_CATALOG[currentQuestion.primaryTag] : null;
+  const progressPct = total > 0 ? Math.round((index / total) * 100) : 0;
+  const tagInfo = currentQuestion
+    ? TAG_CATALOG[currentQuestion.primaryTag]
+    : null;
 
   return (
     <div
@@ -450,8 +468,11 @@ export function DrillSession({
       {/* Center Question & Input Stage */}
       <main className="flex-1 flex flex-col items-center justify-center px-6 min-h-0">
         {currentQuestion && (
-          <>
-            {/* Clean Unboxed Metadata Line (Zero-Pill) */}
+          <div
+            key={currentQuestion.id}
+            className="w-full flex flex-col items-center numa-question-in"
+          >
+            {/* Clean Unboxed Metadata Line */}
             <div className="flex items-center gap-2 text-xs text-[#71717A] dark:text-[#A1A1AA]">
               <span className="font-num">{currentQuestion.level}</span>
               <span aria-hidden="true">·</span>
@@ -476,11 +497,11 @@ export function DrillSession({
 
             {/* Answer Display Box (Zero System Keyboard) */}
             <div
-              className={`mt-7 w-full max-w-[260px] h-16 rounded-2xl border flex items-center justify-center px-4 transition-colors duration-150 ${
+              className={`mt-7 w-full max-w-[260px] h-16 rounded-2xl border flex items-center justify-center px-4 transition-[background-color,border-color,color] duration-150 ${
                 feedback === 'correct'
                   ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
                   : feedback === 'wrong'
-                    ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 animate-shake'
+                    ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 numa-shake'
                     : 'border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] text-[#09090B] dark:text-[#FAFAFA]'
               }`}
               role="status"
@@ -494,27 +515,27 @@ export function DrillSession({
                 </span>
               ) : (
                 <span className="flex items-center text-2xl font-num text-[#D4D4D8] dark:text-[#3F3F46]">
-                  <span className="w-[2px] h-7 bg-[#2563EB] dark:bg-[#3B82F6] rounded-full animate-cursor" />
+                  <span className="w-[2px] h-7 bg-[#2563EB] dark:bg-[#3B82F6] rounded-full numa-caret" />
                 </span>
               )}
             </div>
 
-            {/* Accessible Semantic Feedback Slot (Icon + Text, never color alone) */}
+            {/* Accessible Semantic Feedback Slot */}
             <div className="mt-3 h-6 flex items-center justify-center text-xs font-medium">
               {feedback === 'correct' && (
-                <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 numa-pop-in">
                   <Check className="w-3.5 h-3.5" />
                   <span>正确</span>
                 </span>
               )}
               {feedback === 'wrong' && (
-                <span className="flex items-center gap-1 text-rose-600 dark:text-rose-400 font-num tabular-nums">
+                <span className="flex items-center gap-1 text-rose-600 dark:text-rose-400 font-num tabular-nums numa-pop-in">
                   <AlertCircle className="w-3.5 h-3.5" />
                   <span>正确答案：{currentQuestion.answer}</span>
                 </span>
               )}
             </div>
-          </>
+          </div>
         )}
       </main>
 

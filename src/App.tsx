@@ -9,6 +9,7 @@ import type {
   SessionRecord,
   TabId,
   TagId,
+  ThinkingMode,
 } from './types/numa';
 import {
   buildSampleDemoData,
@@ -246,6 +247,25 @@ export default function App() {
     []
   );
 
+  const handleChangeThinkingMode = useCallback((thinkingMode: ThinkingMode) => {
+    setState((prev) => {
+      const activeId = prev.aiConfig.activeProvider;
+      return {
+        ...prev,
+        aiConfig: {
+          ...prev.aiConfig,
+          providers: {
+            ...prev.aiConfig.providers,
+            [activeId]: {
+              ...prev.aiConfig.providers[activeId],
+              thinkingMode,
+            },
+          },
+        },
+      };
+    });
+  }, []);
+
   const handleExportBackup = useCallback(
     (includeKeys: boolean) => {
       const payload = createBackupPayload(state, includeKeys);
@@ -316,8 +336,6 @@ export default function App() {
               {activeTab === 'train' && (
                 <TrainView
                   theme={state.settings.theme}
-                  autoJudge={state.settings.autoJudge}
-                  soundFeedback={state.settings.soundFeedback}
                   defaultQuestionCount={state.settings.defaultQuestionCount}
                   placementCompleted={state.placementCompleted}
                   estimatedLevel={state.estimatedLevel}
@@ -331,12 +349,6 @@ export default function App() {
                         state.settings.theme === 'dark' ? 'light' : 'dark',
                     })
                   }
-                  onToggleSound={() =>
-                    updateSettings({
-                      soundFeedback: !state.settings.soundFeedback,
-                    })
-                  }
-                  onSetAutoJudge={(autoJudge) => updateSettings({ autoJudge })}
                   onSetQuestionCount={(defaultQuestionCount) =>
                     updateSettings({ defaultQuestionCount })
                   }
@@ -357,6 +369,7 @@ export default function App() {
                   onStartPlacement={handleStartPlacement}
                   onStartPlanDrill={handleStartPlanDrill}
                   onApplyDiagnosis={handleApplyDiagnosis}
+                  onChangeThinkingMode={handleChangeThinkingMode}
                   onOpenSettings={() => setActiveTab('settings')}
                 />
               )}

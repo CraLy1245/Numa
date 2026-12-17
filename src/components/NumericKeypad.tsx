@@ -22,10 +22,10 @@ export function NumericKeypad({
   hasValue,
 }: NumericKeypadProps) {
   const numBtnClass =
-    'h-14 rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#111113] text-[#09090B] dark:text-[#FAFAFA] text-2xl font-medium font-num tabular-nums flex items-center justify-center select-none touch-manipulation transition-transform duration-100 active:scale-[0.96] active:bg-[#F4F4F5] dark:active:bg-[#1C1C20] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40';
+    'h-14 rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#111113] text-[#09090B] dark:text-[#FAFAFA] text-2xl font-medium font-num tabular-nums flex items-center justify-center select-none touch-manipulation transition-[transform,background-color,border-color] duration-100 ease-out active:scale-[0.97] active:bg-[#F4F4F5] dark:active:bg-[#1C1C20] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40';
 
   const utilBtnClass =
-    'h-14 rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#F4F4F5] dark:bg-[#18181B] text-[#3F3F46] dark:text-[#D4D4D8] text-base font-medium flex items-center justify-center select-none touch-manipulation transition-transform duration-100 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40';
+    'h-14 rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#F4F4F5] dark:bg-[#18181B] text-[#3F3F46] dark:text-[#D4D4D8] text-base font-medium flex items-center justify-center select-none touch-manipulation transition-[transform,background-color,border-color] duration-100 ease-out active:scale-[0.97] active:bg-[#EAEAEA] dark:active:bg-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40';
 
   return (
     <div
@@ -142,7 +142,7 @@ export function NumericKeypad({
           type="button"
           disabled={disabled}
           onClick={onConfirm}
-          className={`row-span-2 rounded-2xl font-semibold text-base flex flex-col items-center justify-center gap-1 select-none touch-manipulation transition-transform duration-100 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40 ${
+          className={`row-span-2 rounded-2xl font-semibold text-base flex flex-col items-center justify-center gap-1 select-none touch-manipulation transition-[transform,background-color,border-color,color] duration-100 ease-out active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40 ${
             autoJudge && !hasValue
               ? 'border border-[#EAEAEA] dark:border-[#27272A] bg-[#F4F4F5] dark:bg-[#18181B] text-[#52525B] dark:text-[#A1A1AA]'
               : 'bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B]'

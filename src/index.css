@@ -5,6 +5,7 @@
   :root {
     --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   html {
@@ -65,30 +66,145 @@
   padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
 }
 
-@keyframes shake-x {
-  0%, 100% { transform: translateX(0); }
-  20% { transform: translateX(-6px); }
-  40% { transform: translateX(6px); }
-  60% { transform: translateX(-4px); }
-  80% { transform: translateX(4px); }
+@keyframes numa-caret-breathe {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.15;
+  }
 }
 
-.animate-shake {
-  animation: shake-x 0.24s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+.numa-caret {
+  animation: numa-caret-breathe 1.15s ease-in-out infinite;
 }
 
-@keyframes cursor-blink {
-  0%, 49% { opacity: 1; }
-  50%, 100% { opacity: 0; }
+@keyframes numa-damped-shake {
+  0% {
+    transform: translateX(0);
+  }
+  18% {
+    transform: translateX(-4px);
+  }
+  38% {
+    transform: translateX(3px);
+  }
+  58% {
+    transform: translateX(-1.5px);
+  }
+  78% {
+    transform: translateX(0.5px);
+  }
+  100% {
+    transform: translateX(0);
+  }
 }
 
-.animate-cursor {
-  animation: cursor-blink 1.05s infinite;
+.numa-shake {
+  animation: numa-damped-shake 280ms var(--ease-out-expo) both;
+}
+
+@keyframes numa-view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.numa-view-in {
+  animation: numa-view-enter 180ms var(--ease-out-expo) both;
+}
+
+@keyframes numa-question-enter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.numa-question-in {
+  animation: numa-question-enter 160ms var(--ease-out-expo) both;
+}
+
+@keyframes numa-pop-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.numa-pop-in {
+  animation: numa-pop-enter 140ms var(--ease-out-expo) both;
+}
+
+.numa-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition:
+    grid-template-rows 220ms var(--ease-out-expo),
+    opacity 180ms ease,
+    visibility 0s linear 220ms;
+}
+
+.numa-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+  transition:
+    grid-template-rows 220ms var(--ease-out-expo),
+    opacity 180ms ease,
+    visibility 0s linear 0s;
+}
+
+.numa-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.numa-press {
+  transition:
+    transform 120ms var(--ease-out-expo),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.numa-press:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-shake,
-  .animate-cursor {
+  .numa-caret,
+  .numa-shake,
+  .numa-view-in,
+  .numa-question-in,
+  .numa-pop-in {
     animation: none;
+  }
+
+  .numa-collapse,
+  .numa-collapse[data-open="true"],
+  .numa-press {
+    transition: none;
+  }
+
+  .numa-press:active:not(:disabled) {
+    transform: none;
   }
 }

@@ -1,13 +1,18 @@
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Download,
   Eye,
   EyeOff,
   Loader2,
   PlugZap,
+  RefreshCw,
   RotateCcw,
+  Search,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -16,12 +21,18 @@ import type {
   AppSettings,
   ProviderConfig,
   ProviderPresetId,
+  ThinkingMode,
 } from '../types/numa';
 import {
+  describeThinkingBehavior,
+  fetchProviderModels,
   getProviderMeta,
+  isGeminiNativeProvider,
   PROVIDER_PRESETS,
   testAIConnection,
+  THINKING_MODE_OPTIONS,
   type ConnectionTestResult,
+  type FetchModelsResult,
 } from '../engine/aiService';
 
 interface SettingsViewProps {
@@ -39,6 +50,8 @@ interface SettingsViewProps {
   onResetAllData: () => void;
 }
 
+const QUESTION_COUNTS = [10, 15, 20];
+
 export function SettingsView({
   settings,
   aiConfig,
@@ -50,7 +63,28 @@ export function SettingsView({
   onImportBackup,
   onResetAllData,
 }: SettingsViewProps) {
+  const activeId = aiConfig.activeProvider;
+  const activeMeta = getProviderMeta(activeId);
+  const activeCfg = aiConfig.providers[activeId];
+  const fetchedModels = activeCfg.fetchedModels ?? [];
+  const thinkingMode: ThinkingMode = activeCfg.thinkingMode ?? 'auto';
+  const effectiveBaseUrl =
+    activeCfg.baseUrl.trim() || activeMeta.defaultBaseUrl;
+  const isCustomBaseUrl =
+    activeId === 'custom' ||
+    activeCfg.baseUrl.trim() !== activeMeta.defaultBaseUrl;
+  const useGeminiNative = isGeminiNativeProvider(activeId, effectiveBaseUrl);
+
   const [showKey, setShowKey] = useState(false);
+  const [providerListOpen, setProviderListOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState('');
+  const [advancedOpen, setAdvancedOpen] = useState(() => isCustomBaseUrl);
+
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchResult, setFetchResult] = useState<FetchModelsResult | null>(
+    null
+  );
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(
     null
@@ -61,15 +95,148 @@ export function SettingsView({
     text: string;
   } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const activeId = aiConfig.activeProvider;
-  const activeMeta = getProviderMeta(activeId);
-  const activeCfg = aiConfig.providers[activeId];
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const manualAbortRef = useRef<AbortController | null>(null);
+
+  // Track initial cached provider signatures so cached models do not trigger redundant fetches on view open,
+  // while newly typed/pasted keys or un-cached configured providers auto-fetch smoothly once per signature.
+  const lastAutoFetchSigRef = useRef<string>(
+    fetchedModels.length > 0 && activeCfg.apiKey.trim().length > 0
+      ? `${activeId}::${effectiveBaseUrl}::${activeCfg.apiKey.trim()}`
+      : ''
+  );
+
+  // Keep latest config ref for async callbacks without re-triggering effects
+  const latestCfgRef = useRef(activeCfg);
+  latestCfgRef.current = activeCfg;
+
+  const thinkingInfo = useMemo(
+    () =>
+      describeThinkingBehavior(
+        activeId,
+        activeCfg.model,
+        thinkingMode,
+        effectiveBaseUrl
+      ),
+    [activeId, activeCfg.model, thinkingMode, effectiveBaseUrl]
+  );
+
+  const filteredModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return fetchedModels;
+    return fetchedModels.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        (m.displayName && m.displayName.toLowerCase().includes(q))
+    );
+  }, [fetchedModels, modelSearch]);
+
+  const modelNotInFetchedList =
+    fetchedModels.length > 0 &&
+    activeCfg.model.trim().length > 0 &&
+    !fetchedModels.some((m) => m.id === activeCfg.model.trim());
+
+  const runModelFetch = useCallback(
+    async (
+      targetProvider: ProviderPresetId,
+      targetConfig: ProviderConfig,
+      signal?: AbortSignal,
+      autoOpenOnSuccess = false
+    ) => {
+      setFetchingModels(true);
+      setFetchResult(null);
+      const res = await fetchProviderModels(
+        targetProvider,
+        targetConfig,
+        signal
+      );
+      if (signal?.aborted) {
+        setFetchingModels(false);
+        return;
+      }
+      setFetchingModels(false);
+      setFetchResult(res);
+
+      if (res.ok && res.models.length > 0) {
+        const shouldFillEmptyModel = !targetConfig.model.trim();
+        onUpdateProviderConfig(targetProvider, {
+          fetchedModels: res.models,
+          ...(shouldFillEmptyModel ? { model: res.models[0].id } : {}),
+        });
+        if (autoOpenOnSuccess) {
+          setModelPickerOpen(true);
+        }
+      }
+    },
+    [onUpdateProviderConfig]
+  );
+
+  // Cancel any in-flight manual fetch on unmount
+  useEffect(() => {
+    return () => {
+      manualAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Debounced auto-fetch when API key is entered/pasted or switching to an un-cached provider
+  useEffect(() => {
+    const trimmedKey = activeCfg.apiKey.trim();
+    if (
+      activeId === 'doubao' ||
+      trimmedKey.length < 16 ||
+      !/^https?:\/\//i.test(effectiveBaseUrl)
+    ) {
+      return;
+    }
+
+    const sig = `${activeId}::${effectiveBaseUrl}::${trimmedKey}`;
+    if (lastAutoFetchSigRef.current === sig) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      lastAutoFetchSigRef.current = sig;
+      void runModelFetch(activeId, latestCfgRef.current, controller.signal, false);
+    }, 750);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeId, activeCfg.apiKey, effectiveBaseUrl, runModelFetch]);
 
   const handleSelectProvider = (id: ProviderPresetId) => {
+    manualAbortRef.current?.abort();
     onSelectProvider(id);
+    setProviderListOpen(false);
+    setModelPickerOpen(false);
+    setModelSearch('');
     setTestResult(null);
+    setFetchResult(null);
+
+    const nextMeta = getProviderMeta(id);
+    const nextCfg = aiConfig.providers[id];
+    const nextBase = nextCfg.baseUrl.trim() || nextMeta.defaultBaseUrl;
+    const nextModels = nextCfg.fetchedModels ?? [];
+    setAdvancedOpen(
+      id === 'custom' || nextCfg.baseUrl.trim() !== nextMeta.defaultBaseUrl
+    );
+    if (nextModels.length > 0 && nextCfg.apiKey.trim().length > 0) {
+      lastAutoFetchSigRef.current = `${id}::${nextBase}::${nextCfg.apiKey.trim()}`;
+    } else {
+      lastAutoFetchSigRef.current = '';
+    }
+  };
+
+  const handleManualFetchModels = () => {
+    manualAbortRef.current?.abort();
+    const controller = new AbortController();
+    manualAbortRef.current = controller;
+    const sig = `${activeId}::${effectiveBaseUrl}::${activeCfg.apiKey.trim()}`;
+    lastAutoFetchSigRef.current = sig;
+    void runModelFetch(activeId, activeCfg, controller.signal, true);
   };
 
   const handleResetPreset = () => {
@@ -83,7 +250,7 @@ export function SettingsView({
   const handleTestConnection = async () => {
     setTesting(true);
     setTestResult(null);
-    const result = await testAIConnection(activeCfg);
+    const result = await testAIConnection(activeCfg, activeId);
     setTestResult(result);
     setTesting(false);
   };
@@ -109,17 +276,17 @@ export function SettingsView({
   };
 
   return (
-    <div className="px-5 pt-safe pb-28 space-y-6">
+    <div className="px-5 pt-safe pb-28 space-y-5 numa-view-in">
       <header>
         <h1 className="text-xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
           设置
         </h1>
         <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-          外观主题、多模型 BYOK 接口与本地备份
+          训练偏好、AI 模型与本地数据管理
         </p>
       </header>
 
-      {/* Appearance & Drill Preferences */}
+      {/* Section 1: Appearance & Drill Preferences */}
       <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] divide-y divide-[#EAEAEA] dark:divide-[#27272A]">
         <div className="p-4 flex items-center justify-between gap-3">
           <div>
@@ -127,10 +294,10 @@ export function SettingsView({
               界面外观
             </div>
             <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-              浅色或纯黑深色模式
+              浅色或 OLED 纯黑模式
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#F4F4F5] dark:bg-[#18181B] shrink-0">
+          <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#F4F4F5] dark:bg-[#141417] shrink-0">
             <button
               type="button"
               onClick={() => onUpdateSettings({ theme: 'light' })}
@@ -173,14 +340,14 @@ export function SettingsView({
             onClick={() =>
               onUpdateSettings({ autoJudge: !settings.autoJudge })
             }
-            className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+            className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-150 shrink-0 ${
               settings.autoJudge
                 ? 'bg-[#2563EB]'
                 : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
             }`}
           >
             <span
-              className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+              className={`block w-5 h-5 rounded-full bg-white transition-transform duration-200 ease-out ${
                 settings.autoJudge ? 'translate-x-5' : 'translate-x-0'
               }`}
             />
@@ -193,7 +360,7 @@ export function SettingsView({
               按键音效
             </div>
             <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-              清脆按键音与答对/答错微提示音（默认开启）
+              清脆按键音与答对/答错微提示音
             </div>
           </div>
           <button
@@ -204,208 +371,514 @@ export function SettingsView({
             onClick={() =>
               onUpdateSettings({ soundFeedback: !settings.soundFeedback })
             }
-            className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+            className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-150 shrink-0 ${
               settings.soundFeedback
                 ? 'bg-[#2563EB]'
                 : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
             }`}
           >
             <span
-              className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+              className={`block w-5 h-5 rounded-full bg-white transition-transform duration-200 ease-out ${
                 settings.soundFeedback ? 'translate-x-5' : 'translate-x-0'
               }`}
             />
           </button>
         </div>
+
+        <div className="p-4 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
+              自由练默认题量
+            </div>
+            <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+              单组阶梯专项出题数量
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#F4F4F5] dark:bg-[#141417] shrink-0">
+            {QUESTION_COUNTS.map((cnt) => (
+              <button
+                key={cnt}
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({ defaultQuestionCount: cnt })
+                }
+                className={`px-2.5 h-8 rounded-md text-xs font-medium font-num tabular-nums transition-colors ${
+                  settings.defaultQuestionCount === cnt
+                    ? 'bg-white dark:bg-[#27272A] text-[#09090B] dark:text-[#FAFAFA]'
+                    : 'text-[#71717A] dark:text-[#A1A1AA]'
+                }`}
+              >
+                {cnt}
+              </button>
+            ))}
+          </div>
+        </div>
       </section>
 
-      {/* Multi-Model BYOK Hub */}
+      {/* Section 2: Multi-Model BYOK Hub with Auto-Fetch & Thinking Depth */}
       <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] p-5 space-y-4">
         <div>
           <h2 className="text-base font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-            多模型 AI 接口配置 (BYOK)
+            AI 模型接口 (BYOK)
           </h2>
           <p className="mt-1 text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
-            统一采用 OpenAI Chat Completions 协议，所有 API Key 仅存储在本地浏览器 localStorage，不经过任何第三方中转。
+            支持 Google AI Studio 原生直连与 OpenAI 兼容协议，密钥仅存于本地设备。
           </p>
         </div>
 
-        {/* 8 Provider Presets Grid */}
-        <div
-          className="grid grid-cols-2 gap-2"
-          role="radiogroup"
-          aria-label="选择 AI 模型厂商预设"
-        >
-          {PROVIDER_PRESETS.map((preset) => {
-            const isSelected = preset.id === activeId;
-            const configured =
-              aiConfig.providers[preset.id].apiKey.trim().length > 0;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                role="radio"
-                aria-checked={isSelected}
-                onClick={() => handleSelectProvider(preset.id)}
-                className={`px-3 py-2.5 rounded-xl border text-left transition-colors ${
-                  isSelected
-                    ? 'border-[#18181B] dark:border-[#FAFAFA] bg-[#FAFAFA] dark:bg-[#141417]'
-                    : 'border-[#EAEAEA] dark:border-[#27272A] bg-transparent hover:bg-[#FAFAFA] dark:hover:bg-[#141417]'
+        {/* Collapsible Provider Selector */}
+        <div className="space-y-2">
+          <div className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]">
+            模型服务商
+          </div>
+          <button
+            type="button"
+            onClick={() => setProviderListOpen((v) => !v)}
+            aria-expanded={providerListOpen}
+            className="w-full h-11 px-3.5 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] flex items-center justify-between gap-2 text-left hover:border-[#D4D4D8] dark:hover:border-[#3F3F46] transition-colors"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  activeCfg.apiKey.trim()
+                    ? 'bg-emerald-500'
+                    : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
                 }`}
-              >
-                <div className="text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
-                  {preset.shortName}
-                </div>
-                <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate mt-0.5">
-                  {configured ? '已填 Key' : preset.defaultModel || '自定义填项'}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Active Provider Inputs */}
-        <div className="pt-2 space-y-3.5 border-t border-[#EAEAEA] dark:border-[#27272A]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
-              {activeMeta.name}
-            </span>
-            {activeId !== 'custom' && (
-              <button
-                type="button"
-                onClick={handleResetPreset}
-                className="text-[11px] text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] flex items-center gap-1 whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>恢复默认模板</span>
-              </button>
-            )}
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="numa-base-url"
-              className="block text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
-            >
-              Base URL
-            </label>
-            <input
-              id="numa-base-url"
-              type="url"
-              value={activeCfg.baseUrl}
-              onChange={(e) =>
-                onUpdateProviderConfig(activeId, { baseUrl: e.target.value })
-              }
-              placeholder="https://api.example.com/v1"
-              className="w-full h-10 px-3 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="numa-api-key"
-              className="block text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
-            >
-              API Key
-            </label>
-            <div className="relative flex items-center">
-              <input
-                id="numa-api-key"
-                type={showKey ? 'text' : 'password'}
-                value={activeCfg.apiKey}
-                onChange={(e) =>
-                  onUpdateProviderConfig(activeId, { apiKey: e.target.value })
-                }
-                placeholder="输入你的 API Key（仅存本地）"
-                autoComplete="off"
-                className="w-full h-10 pl-3 pr-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
-              <button
-                type="button"
-                onClick={() => setShowKey((v) => !v)}
-                aria-label={showKey ? '隐藏 API Key' : '明文显示 API Key'}
-                className="absolute right-1 w-9 h-9 flex items-center justify-center text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
+              <span className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
+                {activeMeta.name}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-[#EAEAEA]/80 dark:bg-[#27272A] text-[10px] font-medium text-[#52525B] dark:text-[#A1A1AA] shrink-0">
+                {useGeminiNative ? '原生' : 'OpenAI'}
+              </span>
+            </div>
+            <ChevronDown
+              className={`w-4 h-4 text-[#71717A] shrink-0 transition-transform duration-200 ease-out ${
+                providerListOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          <div className="numa-collapse" data-open={providerListOpen}>
+            <div className="numa-collapse-inner">
+              <div
+                className="grid grid-cols-2 gap-2 pt-1"
+                role="radiogroup"
+                aria-label="选择 AI 模型厂商预设"
               >
-                {showKey ? (
-                  <EyeOff className="w-4 h-4" />
-                ) : (
-                  <Eye className="w-4 h-4" />
-                )}
-              </button>
+                {PROVIDER_PRESETS.map((preset) => {
+                  const isSelected = preset.id === activeId;
+                  const configured =
+                    aiConfig.providers[preset.id].apiKey.trim().length > 0;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      onClick={() => handleSelectProvider(preset.id)}
+                      className={`px-3 py-2.5 rounded-xl border text-left transition-colors ${
+                        isSelected
+                          ? 'border-[#18181B] dark:border-[#FAFAFA] bg-[#FAFAFA] dark:bg-[#141417]'
+                          : 'border-[#EAEAEA] dark:border-[#27272A] bg-transparent hover:bg-[#FAFAFA] dark:hover:bg-[#141417]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                          {preset.shortName}
+                        </span>
+                        {configured && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate mt-0.5 font-num">
+                        {aiConfig.providers[preset.id].model ||
+                          preset.defaultModel ||
+                          '自定义'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
+        </div>
 
-          <div className="space-y-1.5">
+        {/* API Key Input */}
+        <div className="space-y-1.5">
+          <label
+            htmlFor="numa-api-key"
+            className="block text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
+          >
+            API Key
+          </label>
+          <div className="relative flex items-center">
+            <input
+              id="numa-api-key"
+              type={showKey ? 'text' : 'password'}
+              value={activeCfg.apiKey}
+              onChange={(e) => {
+                setTestResult(null);
+                onUpdateProviderConfig(activeId, { apiKey: e.target.value });
+              }}
+              placeholder={
+                activeId === 'gemini'
+                  ? '输入 Google AI Studio Key（填入后自动抓取模型）'
+                  : '输入你的 API Key（仅存本地）'
+              }
+              autoComplete="off"
+              className="w-full h-10 pl-3 pr-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <button
+              type="button"
+              onClick={() => setShowKey((v) => !v)}
+              aria-label={showKey ? '隐藏 API Key' : '明文显示 API Key'}
+              className="absolute right-1 w-9 h-9 flex items-center justify-center text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
+            >
+              {showKey ? (
+                <EyeOff className="w-4 h-4" />
+              ) : (
+                <Eye className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Model Selection + Auto-Fetch & Searchable Picker */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="numa-model-name"
-              className="block text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
+              className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
             >
               模型名称
             </label>
+            <button
+              type="button"
+              disabled={fetchingModels}
+              onClick={handleManualFetchModels}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] dark:text-[#60A5FA] hover:opacity-80 disabled:opacity-50 transition-opacity"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${fetchingModels ? 'animate-spin' : ''}`}
+              />
+              <span>
+                {fetchingModels
+                  ? '抓取中...'
+                  : fetchedModels.length > 0
+                    ? `刷新 (${fetchedModels.length})`
+                    : '抓取模型'}
+              </span>
+            </button>
+          </div>
+
+          <div className="relative flex items-center">
             <input
               id="numa-model-name"
               type="text"
               value={activeCfg.model}
-              onChange={(e) =>
-                onUpdateProviderConfig(activeId, { model: e.target.value })
-              }
+              onChange={(e) => {
+                setTestResult(null);
+                onUpdateProviderConfig(activeId, { model: e.target.value });
+              }}
               placeholder={activeMeta.modelPlaceholder}
-              className="w-full h-10 px-3 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className={`w-full h-10 pl-3 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+                fetchedModels.length > 0 ? 'pr-10' : 'pr-3'
+              }`}
             />
+            {fetchedModels.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setModelPickerOpen((v) => !v)}
+                aria-expanded={modelPickerOpen}
+                aria-label="展开已抓取模型列表"
+                className="absolute right-1 w-8 h-8 flex items-center justify-center rounded-lg text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
+              >
+                <ChevronDown
+                  className={`w-4 h-4 transition-transform duration-200 ease-out ${
+                    modelPickerOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+            )}
+          </div>
+
+          {/* Searchable Fetched Models Picker */}
+          <div
+            className="numa-collapse"
+            data-open={modelPickerOpen && fetchedModels.length > 0}
+          >
+            <div className="numa-collapse-inner">
+              <div className="rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] overflow-hidden">
+                {fetchedModels.length > 6 && (
+                  <div className="p-2 border-b border-[#EAEAEA] dark:border-[#27272A] flex items-center gap-2">
+                    <Search className="w-3.5 h-3.5 text-[#A1A1AA] shrink-0" />
+                    <input
+                      type="text"
+                      value={modelSearch}
+                      onChange={(e) => setModelSearch(e.target.value)}
+                      placeholder="筛选已抓取模型..."
+                      className="w-full bg-transparent text-xs text-[#09090B] dark:text-[#FAFAFA] placeholder:text-[#A1A1AA] focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <div className="max-h-56 overflow-y-auto divide-y divide-[#EAEAEA] dark:divide-[#27272A]">
+                  {filteredModels.length === 0 ? (
+                    <div className="py-4 text-center text-xs text-[#71717A] dark:text-[#A1A1AA]">
+                      未匹配到模型，可在上方输入框手动指定
+                    </div>
+                  ) : (
+                    filteredModels.map((m) => {
+                      const isCurrent = m.id === activeCfg.model.trim();
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            onUpdateProviderConfig(activeId, { model: m.id });
+                            setModelPickerOpen(false);
+                            setTestResult(null);
+                          }}
+                          className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors ${
+                            isCurrent
+                              ? 'bg-white dark:bg-[#1C1C20]'
+                              : 'hover:bg-white/70 dark:hover:bg-[#1C1C20]/60'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-medium font-num text-[#09090B] dark:text-[#FAFAFA] truncate">
+                                {m.id}
+                              </span>
+                              {m.supportsThinking && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#2563EB]/10 text-[#2563EB] dark:bg-[#3B82F6]/15 dark:text-[#60A5FA] text-[10px] font-medium shrink-0">
+                                  <Sparkles className="w-2.5 h-2.5" />
+                                  思考
+                                </span>
+                              )}
+                            </div>
+                            {m.displayName && m.displayName !== m.id && (
+                              <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate mt-0.5">
+                                {m.displayName}
+                              </div>
+                            )}
+                          </div>
+                          {isCurrent && (
+                            <Check className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {modelNotInFetchedList && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FAFAFA] dark:bg-[#141417] border border-[#EAEAEA] dark:border-[#27272A] text-[11px]">
+              <span className="text-[#71717A] dark:text-[#A1A1AA] truncate">
+                当前填写模型不在已抓取列表中
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateProviderConfig(activeId, {
+                    model: fetchedModels[0].id,
+                  });
+                  setTestResult(null);
+                }}
+                className="font-num font-medium text-[#2563EB] dark:text-[#60A5FA] shrink-0 hover:underline"
+              >
+                改用 {fetchedModels[0].id}
+              </button>
+            </div>
+          )}
+
+          {fetchResult ? (
+            <p
+              className={`text-[11px] leading-relaxed ${
+                fetchResult.ok
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {fetchResult.message}
+            </p>
+          ) : (
             <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
               {activeMeta.hint}
             </p>
-          </div>
-
-          <button
-            type="button"
-            disabled={testing}
-            onClick={handleTestConnection}
-            className="w-full h-11 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-sm font-medium flex items-center justify-center gap-2 transition-transform active:scale-[0.98] disabled:opacity-50"
-          >
-            {testing ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>正在发送极简连通测试...</span>
-              </>
-            ) : (
-              <>
-                <PlugZap className="w-4 h-4" />
-                <span>测试连接</span>
-              </>
-            )}
-          </button>
-
-          {testResult && (
-            <div
-              role="status"
-              className={`rounded-xl border p-3.5 text-xs flex items-start gap-2.5 ${
-                testResult.ok
-                  ? 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
-                  : 'border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
-              }`}
-            >
-              {testResult.ok ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              ) : (
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              )}
-              <span className="leading-relaxed break-words">
-                {testResult.message}
-              </span>
-            </div>
           )}
         </div>
+
+        {/* Thinking Depth 5-Level Segmented Control */}
+        <div className="space-y-2 pt-1 border-t border-[#EAEAEA] dark:border-[#27272A]">
+          <div className="flex items-center justify-between gap-2 pt-2">
+            <span className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]">
+              思考深度 (Thinking)
+            </span>
+            <span className="px-2 py-0.5 rounded bg-[#F4F4F5] dark:bg-[#141417] text-[11px] font-num text-[#52525B] dark:text-[#A1A1AA]">
+              {thinkingInfo.badge}
+            </span>
+          </div>
+
+          <div
+            className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-[#F4F4F5] dark:bg-[#141417]"
+            role="radiogroup"
+            aria-label="模型思考深度"
+          >
+            {THINKING_MODE_OPTIONS.map((opt) => {
+              const selected = thinkingMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => {
+                    setTestResult(null);
+                    onUpdateProviderConfig(activeId, {
+                      thinkingMode: opt.value,
+                    });
+                  }}
+                  className={`h-8 rounded-lg text-xs font-medium transition-[background-color,color] duration-150 ${
+                    selected
+                      ? 'bg-white dark:bg-[#27272A] text-[#09090B] dark:text-[#FAFAFA]'
+                      : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
+            {thinkingInfo.hint}
+          </p>
+        </div>
+
+        {/* Collapsible Advanced Base URL */}
+        <div className="pt-1 border-t border-[#EAEAEA] dark:border-[#27272A]">
+          <button
+            type="button"
+            onClick={() => setAdvancedOpen((v) => !v)}
+            aria-expanded={advancedOpen}
+            className="w-full py-2 flex items-center justify-between text-xs text-[#71717A] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
+          >
+            <span className="flex items-center gap-2">
+              <span>高级设置 · 接口地址</span>
+              {isCustomBaseUrl && activeId !== 'custom' && (
+                <span className="px-1.5 py-0.5 rounded bg-[#F4F4F5] dark:bg-[#141417] text-[10px]">
+                  已修改
+                </span>
+              )}
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 transition-transform duration-200 ease-out ${
+                advancedOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          <div className="numa-collapse" data-open={advancedOpen}>
+            <div className="numa-collapse-inner">
+              <div className="pt-2 pb-1 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="numa-base-url"
+                    className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
+                  >
+                    Base URL
+                  </label>
+                  {activeId !== 'custom' && (
+                    <button
+                      type="button"
+                      onClick={handleResetPreset}
+                      className="text-[11px] text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>恢复默认模板</span>
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="numa-base-url"
+                  type="url"
+                  value={activeCfg.baseUrl}
+                  onChange={(e) => {
+                    setTestResult(null);
+                    onUpdateProviderConfig(activeId, {
+                      baseUrl: e.target.value,
+                    });
+                  }}
+                  placeholder={
+                    activeMeta.defaultBaseUrl || 'https://api.example.com/v1'
+                  }
+                  className="w-full h-10 px-3 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+                  当前识别协议：
+                  {useGeminiNative
+                    ? 'Google AI Studio 原生 REST (generateContent)'
+                    : 'OpenAI Chat Completions (/chat/completions)'}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Connection Test Button & Result */}
+        <button
+          type="button"
+          disabled={testing}
+          onClick={handleTestConnection}
+          className="w-full h-11 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-sm font-medium flex items-center justify-center gap-2 numa-press disabled:opacity-50"
+        >
+          {testing ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>正在测试接口连通性...</span>
+            </>
+          ) : (
+            <>
+              <PlugZap className="w-4 h-4" />
+              <span>测试连接</span>
+            </>
+          )}
+        </button>
+
+        {testResult && (
+          <div
+            role="status"
+            className={`rounded-xl border p-3.5 text-xs flex items-start gap-2.5 numa-pop-in ${
+              testResult.ok
+                ? 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                : 'border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            {testResult.ok ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            )}
+            <span className="leading-relaxed break-words">
+              {testResult.message}
+            </span>
+          </div>
+        )}
       </section>
 
-      {/* Local Data Backup & Reset */}
+      {/* Section 3: Local Data Backup & Reset */}
       <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] p-5 space-y-4">
         <div>
           <h2 className="text-base font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-            本地数据备份
+            本地数据管理
           </h2>
           <p className="mt-1 text-xs text-[#71717A] dark:text-[#A1A1AA]">
-            当前本地保存了 {sessionCount} 组训练记录，支持导出 JSON 迁移至手机或电脑。
+            当前本地保存了 {sessionCount} 组训练记录，支持导出 JSON 迁移至其他设备。
           </p>
         </div>
 
@@ -419,15 +892,15 @@ export function SettingsView({
             aria-checked={includeKeysInBackup}
             aria-label="导出备份包含 API Key"
             onClick={() => setIncludeKeysInBackup((v) => !v)}
-            className={`w-10 h-5.5 rounded-full p-0.5 transition-colors shrink-0 ${
+            className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-150 shrink-0 ${
               includeKeysInBackup
                 ? 'bg-[#2563EB]'
                 : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
             }`}
           >
             <span
-              className={`block w-4.5 h-4.5 rounded-full bg-white transition-transform ${
-                includeKeysInBackup ? 'translate-x-4.5' : 'translate-x-0'
+              className={`block w-5 h-5 rounded-full bg-white transition-transform duration-200 ease-out ${
+                includeKeysInBackup ? 'translate-x-5' : 'translate-x-0'
               }`}
             />
           </button>
@@ -440,7 +913,7 @@ export function SettingsView({
               onExportBackup(includeKeysInBackup);
               setBackupNotice({ ok: true, text: '已生成并下载 JSON 备份文件' });
             }}
-            className="h-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] flex items-center justify-center gap-1.5 hover:bg-[#FAFAFA] dark:hover:bg-[#141417] transition-colors"
+            className="h-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] flex items-center justify-center gap-1.5 hover:bg-[#FAFAFA] dark:hover:bg-[#141417] numa-press"
           >
             <Download className="w-4 h-4" />
             <span>导出 JSON</span>
@@ -449,7 +922,7 @@ export function SettingsView({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="h-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] flex items-center justify-center gap-1.5 hover:bg-[#FAFAFA] dark:hover:bg-[#141417] transition-colors"
+            className="h-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] flex items-center justify-center gap-1.5 hover:bg-[#FAFAFA] dark:hover:bg-[#141417] numa-press"
           >
             <Upload className="w-4 h-4" />
             <span>导入 JSON</span>
@@ -467,7 +940,7 @@ export function SettingsView({
         {backupNotice && (
           <div
             role="status"
-            className={`rounded-xl border p-3 text-xs flex items-center gap-2 ${
+            className={`rounded-xl border p-3 text-xs flex items-center gap-2 numa-pop-in ${
               backupNotice.ok
                 ? 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
                 : 'border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
@@ -493,7 +966,7 @@ export function SettingsView({
               <span>清空本地训练与诊断记录</span>
             </button>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2 numa-pop-in">
               <p className="text-xs text-rose-600 dark:text-rose-400 text-center">
                 确认清空所有本地训练历史与计划？（API Key 将保留）
               </p>
@@ -501,7 +974,7 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={() => setConfirmReset(false)}
-                  className="h-10 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
+                  className="h-10 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] numa-press"
                 >
                   取消
                 </button>
@@ -510,9 +983,12 @@ export function SettingsView({
                   onClick={() => {
                     onResetAllData();
                     setConfirmReset(false);
-                    setBackupNotice({ ok: true, text: '已清空训练记录并重置为初始状态' });
+                    setBackupNotice({
+                      ok: true,
+                      text: '已清空训练记录并重置为初始状态',
+                    });
                   }}
-                  className="h-10 rounded-xl bg-rose-600 text-white text-xs font-medium"
+                  className="h-10 rounded-xl bg-rose-600 text-white text-xs font-medium numa-press"
                 >
                   确认清空
                 </button>

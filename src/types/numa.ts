@@ -98,6 +98,15 @@ export interface AIStagePlan {
   weights: TagWeight[];
 }
 
+export type ThinkingMode = 'auto' | 'off' | 'low' | 'medium' | 'high';
+
+export interface FetchedModelInfo {
+  id: string;
+  displayName?: string;
+  description?: string;
+  supportsThinking?: boolean;
+}
+
 export interface AIDiagnosisResult {
   id: string;
   createdAt: number;
@@ -106,6 +115,8 @@ export interface AIDiagnosisResult {
   next_stage: AIStagePlan;
   providerName: string;
   model: string;
+  thinkingMode?: ThinkingMode;
+  thoughtTokens?: number;
 }
 
 export type ProviderPresetId =
@@ -122,6 +133,8 @@ export interface ProviderConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  thinkingMode?: ThinkingMode;
+  fetchedModels?: FetchedModelInfo[];
 }
 
 export interface AIConfig {

@@ -1,17 +1,69 @@
 import type {
   AIStagePlan,
   AttemptRecord,
+  FetchedModelInfo,
   LevelId,
   NumaBackupPayload,
   NumaState,
+  ProviderPresetId,
   SessionRecord,
   TagId,
+  ThinkingMode,
 } from '../types/numa';
 import { createDefaultAIConfig, PROVIDER_PRESETS } from './aiService';
 import { normalizeWeights } from './mathEngine';
 import { TAG_CATALOG } from './tagCatalog';
 
 const STORAGE_KEY = 'numa_app_state_v1';
+const VALID_THINKING_MODES: ThinkingMode[] = ['auto', 'off', 'low', 'medium', 'high'];
+const LEGACY_GEMINI_OPENAI_RE =
+  /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/openai\/?$/i;
+
+export function sanitizeThinkingMode(val: unknown): ThinkingMode {
+  if (
+    typeof val === 'string' &&
+    (VALID_THINKING_MODES as string[]).includes(val)
+  ) {
+    return val as ThinkingMode;
+  }
+  return 'auto';
+}
+
+export function sanitizeFetchedModels(val: unknown): FetchedModelInfo[] {
+  if (!Array.isArray(val)) return [];
+  const list: FetchedModelInfo[] = [];
+  const seen = new Set<string>();
+  for (const item of val) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    list.push({
+      id,
+      ...(typeof rec.displayName === 'string' && rec.displayName.trim()
+        ? { displayName: rec.displayName.trim() }
+        : {}),
+      ...(typeof rec.description === 'string' && rec.description.trim()
+        ? { description: rec.description.trim() }
+        : {}),
+      ...(typeof rec.supportsThinking === 'boolean'
+        ? { supportsThinking: rec.supportsThinking }
+        : {}),
+    });
+  }
+  return list;
+}
+
+export function migrateLegacyProviderBaseUrl(
+  presetId: ProviderPresetId,
+  baseUrl: string
+): string {
+  if (presetId === 'gemini' && LEGACY_GEMINI_OPENAI_RE.test(baseUrl.trim())) {
+    return 'https://generativelanguage.googleapis.com/v1beta';
+  }
+  return baseUrl;
+}
 
 export const DEFAULT_PLAN: AIStagePlan = {
   stage_name: 'L1-L2 进退位心算筑基',
@@ -59,16 +111,19 @@ export function loadNumaState(): NumaState {
       for (const preset of PROVIDER_PRESETS) {
         const saved = parsed.aiConfig.providers[preset.id];
         if (saved) {
+          const rawBaseUrl =
+            typeof saved.baseUrl === 'string'
+              ? saved.baseUrl
+              : preset.defaultBaseUrl;
           mergedProviders[preset.id] = {
-            baseUrl:
-              typeof saved.baseUrl === 'string'
-                ? saved.baseUrl
-                : preset.defaultBaseUrl,
+            baseUrl: migrateLegacyProviderBaseUrl(preset.id, rawBaseUrl),
             apiKey: typeof saved.apiKey === 'string' ? saved.apiKey : '',
             model:
               typeof saved.model === 'string'
                 ? saved.model
                 : preset.defaultModel,
+            thinkingMode: sanitizeThinkingMode(saved.thinkingMode),
+            fetchedModels: sanitizeFetchedModels(saved.fetchedModels),
           };
         }
       }
@@ -182,13 +237,25 @@ export function parseBackupPayload(
     for (const preset of PROVIDER_PRESETS) {
       const incoming = d.aiConfig.providers[preset.id];
       if (incoming) {
+        const rawBaseUrl =
+          typeof incoming.baseUrl === 'string'
+            ? incoming.baseUrl
+            : mergedProviders[preset.id].baseUrl;
         mergedProviders[preset.id] = {
-          baseUrl: incoming.baseUrl ?? mergedProviders[preset.id].baseUrl,
+          baseUrl: migrateLegacyProviderBaseUrl(preset.id, rawBaseUrl),
           model: incoming.model ?? mergedProviders[preset.id].model,
           apiKey:
             d.includeApiKeys && incoming.apiKey
               ? incoming.apiKey
               : mergedProviders[preset.id].apiKey,
+          thinkingMode:
+            incoming.thinkingMode !== undefined
+              ? sanitizeThinkingMode(incoming.thinkingMode)
+              : sanitizeThinkingMode(mergedProviders[preset.id].thinkingMode),
+          fetchedModels:
+            incoming.fetchedModels !== undefined
+              ? sanitizeFetchedModels(incoming.fetchedModels)
+              : sanitizeFetchedModels(mergedProviders[preset.id].fetchedModels),
         };
       }
     }

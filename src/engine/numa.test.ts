@@ -13,8 +13,18 @@ import {
 import { ALL_TAG_IDS, TAG_CATALOG } from './tagCatalog';
 import {
   buildEndpointUrl,
+  buildGeminiGenerateUrl,
+  buildGeminiModelsUrl,
+  buildGeminiThinkingConfig,
+  buildModelsUrl,
+  buildOpenAIThinkingParams,
+  extractGeminiResponseContent,
   extractJsonFromModelOutput,
+  isGeminiNativeProvider,
+  normalizeGeminiBaseUrl,
   parseAndValidateDiagnosis,
+  parseGeminiModelsResponse,
+  parseOpenAIModelsResponse,
   PROVIDER_PRESETS,
   stripThinkingTags,
 } from './aiService';
@@ -26,7 +36,13 @@ import {
   computeTodayProgress,
   extractReviewQueue,
 } from './analytics';
-import { buildSampleDemoData, createBackupPayload, createInitialState, parseBackupPayload } from './storage';
+import {
+  buildSampleDemoData,
+  createBackupPayload,
+  createInitialState,
+  loadNumaState,
+  parseBackupPayload,
+} from './storage';
 
 /**
  * Safe expression evaluator for verifying local math engine answers independently using Decimal.js.
@@ -303,3 +319,230 @@ test('extractReviewQueue detects wrong and >1.5x slow questions, and removes mas
   // Default settings has soundFeedback enabled
   assert.equal(createInitialState().settings.soundFeedback, true);
 });
+
+test('Gemini native routing, URL normalization, and OpenAI /models URL builder work across formats', () => {
+  assert.equal(
+    isGeminiNativeProvider('gemini', 'https://generativelanguage.googleapis.com/v1beta'),
+    true
+  );
+  assert.equal(
+    isGeminiNativeProvider('gemini', 'https://generativelanguage.googleapis.com/v1beta/openai/'),
+    true
+  );
+  assert.equal(
+    isGeminiNativeProvider('gemini', 'https://my-openai-proxy.example.com/v1/chat/completions'),
+    false
+  );
+  assert.equal(
+    isGeminiNativeProvider('custom', 'https://generativelanguage.googleapis.com/v1beta'),
+    true
+  );
+  assert.equal(
+    isGeminiNativeProvider('custom', 'https://generativelanguage.googleapis.com/v1beta/openai/'),
+    false
+  );
+
+  assert.equal(
+    normalizeGeminiBaseUrl('https://generativelanguage.googleapis.com/v1beta/openai/'),
+    'https://generativelanguage.googleapis.com/v1beta'
+  );
+  assert.equal(
+    normalizeGeminiBaseUrl('https://generativelanguage.googleapis.com'),
+    'https://generativelanguage.googleapis.com/v1beta'
+  );
+  assert.equal(
+    buildGeminiGenerateUrl('https://generativelanguage.googleapis.com/v1beta/openai/', 'models/gemini-2.5-flash'),
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+  );
+  assert.equal(
+    buildGeminiModelsUrl('https://generativelanguage.googleapis.com/v1beta', 'next_pg'),
+    'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=next_pg'
+  );
+  assert.equal(
+    buildModelsUrl('https://api.deepseek.com/chat/completions'),
+    'https://api.deepseek.com/models'
+  );
+  assert.equal(
+    buildModelsUrl('https://dashscope.aliyuncs.com/compatible-mode/v1/'),
+    'https://dashscope.aliyuncs.com/compatible-mode/v1/models'
+  );
+});
+
+test('buildGeminiThinkingConfig maps 2.5, 3.x, 4.x, Gemma 4, and legacy models safely', () => {
+  assert.equal(buildGeminiThinkingConfig('gemini-2.5-flash', 'auto'), undefined);
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-2.5-flash', 'off'), { thinkingBudget: 0 });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-2.5-pro', 'off'), { thinkingBudget: 128 });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-2.5-flash', 'high'), { thinkingBudget: 16384 });
+
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-3-flash', 'off'), { thinkingLevel: 'MINIMAL' });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-3-pro', 'off'), { thinkingLevel: 'LOW' });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-3.8-flash', 'medium'), { thinkingLevel: 'MEDIUM' });
+
+  // Gemini 4 never receives thinkingBudget or MINIMAL
+  const g4Off = buildGeminiThinkingConfig('gemini-4-hydrogen', 'off');
+  assert.deepEqual(g4Off, { thinkingLevel: 'LOW' });
+  assert.equal(Object.prototype.hasOwnProperty.call(g4Off ?? {}, 'thinkingBudget'), false);
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-4-hydrogen', 'high'), { thinkingLevel: 'HIGH' });
+
+  assert.deepEqual(buildGeminiThinkingConfig('gemma-4-27b-a4b-it', 'off'), { thinkingLevel: 'MINIMAL' });
+  assert.deepEqual(buildGeminiThinkingConfig('gemma-4-27b-a4b-it', 'high'), { thinkingLevel: 'HIGH' });
+  assert.equal(buildGeminiThinkingConfig('gemini-2.0-flash', 'high'), undefined);
+});
+
+test('buildOpenAIThinkingParams maps DeepSeek, Qwen, GLM, Kimi, Doubao, SiliconFlow, and Custom', () => {
+  assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-chat', 'auto'), {});
+  assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-chat', 'off'), {
+    thinking: { type: 'disabled' },
+  });
+  assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-reasoner', 'high'), {
+    thinking: { type: 'enabled' },
+    reasoning_effort: 'high',
+  });
+
+  assert.deepEqual(buildOpenAIThinkingParams('qwen', 'qwen-plus', 'off'), {
+    enable_thinking: false,
+  });
+  assert.deepEqual(buildOpenAIThinkingParams('siliconflow', 'Qwen/Qwen3-32B', 'medium'), {
+    enable_thinking: true,
+    thinking_budget: 4096,
+  });
+
+  assert.deepEqual(buildOpenAIThinkingParams('zhipu', 'glm-5.2', 'high'), {
+    thinking: { type: 'enabled' },
+    reasoning_effort: 'high',
+  });
+  assert.deepEqual(buildOpenAIThinkingParams('zhipu', 'glm-4.7', 'high'), {
+    thinking: { type: 'enabled' },
+  });
+
+  assert.deepEqual(buildOpenAIThinkingParams('kimi', 'kimi-k3', 'high'), {
+    reasoning_effort: 'max',
+  });
+  assert.deepEqual(buildOpenAIThinkingParams('kimi', 'kimi-k2.5', 'off'), {
+    thinking: { type: 'disabled' },
+  });
+  assert.deepEqual(buildOpenAIThinkingParams('doubao', 'ep-123', 'low'), {
+    thinking: { type: 'enabled' },
+  });
+  assert.deepEqual(buildOpenAIThinkingParams('custom', 'gpt-4o', 'low'), {
+    reasoning_effort: 'low',
+  });
+});
+
+test('extractGeminiResponseContent strips thought parts and retains thoughtsTokenCount', () => {
+  const payload = {
+    candidates: [
+      {
+        finishReason: 'STOP',
+        content: {
+          parts: [
+            { thought: true, text: 'Internal reasoning should not pollute JSON {bad}' },
+            { text: '{"diagnosis_summary":"ok",' },
+            { text: '"tips":["a"],"next_stage":{"stage_name":"s","daily_questions":20,"target_accuracy":0.9,"target_avg_ms":3000,"weights":[{"tag":"add_20_carry","weight":1}]}}' },
+          ],
+        },
+      },
+    ],
+    usageMetadata: { thoughtsTokenCount: 342 },
+  };
+  const extracted = extractGeminiResponseContent(payload);
+  assert.equal(extracted.thoughtTokens, 342);
+  assert.equal(extracted.finishReason, 'STOP');
+  assert.ok(!extracted.text.includes('Internal reasoning'));
+  const diag = parseAndValidateDiagnosis(extracted.text, 'Gemini', 'gemini-2.5-flash', {
+    thinkingMode: 'medium',
+    thoughtTokens: extracted.thoughtTokens,
+  });
+  assert.equal(diag.thinkingMode, 'medium');
+  assert.equal(diag.thoughtTokens, 342);
+});
+
+test('parseGeminiModelsResponse and parseOpenAIModelsResponse filter non-chat models and sort cleanly', () => {
+  const geminiModels = parseGeminiModelsResponse({
+    models: [
+      { name: 'models/embedding-001', supportedGenerationMethods: ['embedContent'] },
+      { name: 'models/imagen-3.0-generate-002', supportedGenerationMethods: ['predict'] },
+      { name: 'models/gemini-2.0-flash', displayName: 'Gemini 2.0 Flash', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.5-flash-native-audio-dialog', supportedGenerationMethods: ['generateContent'] },
+    ],
+  });
+
+  assert.deepEqual(
+    geminiModels.map((m) => m.id),
+    ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.0-flash']
+  );
+  assert.equal(geminiModels[0].supportsThinking, true);
+  assert.equal(geminiModels[1].supportsThinking, true);
+  assert.equal(geminiModels[2].supportsThinking, false);
+
+  const openaiModels = parseOpenAIModelsResponse({
+    data: [
+      { id: 'BAAI/bge-large-zh-v1.5' },
+      { id: 'text-embedding-3-small' },
+      { id: 'deepseek-reasoner' },
+      { id: 'deepseek-chat' },
+      { id: 'whisper-1' },
+    ],
+  });
+  assert.deepEqual(
+    openaiModels.map((m) => m.id),
+    ['deepseek-chat', 'deepseek-reasoner']
+  );
+  assert.equal(openaiModels[1].supportsThinking, true);
+});
+
+test('loadNumaState and parseBackupPayload migrate legacy Gemini URL and preserve thinkingMode/fetchedModels', () => {
+  const base = createInitialState();
+  const legacyBackup = createBackupPayload(base, true);
+  legacyBackup.data.aiConfig!.providers.gemini = {
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+    apiKey: 'AIzaTestKey1234567890',
+    model: 'gemini-2.5-flash',
+    thinkingMode: 'low',
+    fetchedModels: [{ id: 'gemini-2.5-flash', supportsThinking: true }],
+  };
+
+  const restored = parseBackupPayload(JSON.stringify(legacyBackup), base);
+  assert.equal(
+    restored.aiConfig.providers.gemini.baseUrl,
+    'https://generativelanguage.googleapis.com/v1beta'
+  );
+  assert.equal(restored.aiConfig.providers.gemini.thinkingMode, 'low');
+  assert.equal(restored.aiConfig.providers.gemini.fetchedModels?.length, 1);
+
+  // Mock localStorage in Node to verify loadNumaState migration too
+  const prevWindow = globalThis.window;
+  try {
+    (globalThis as Record<string, unknown>).window = {
+      localStorage: {
+        getItem: () =>
+          JSON.stringify({
+            aiConfig: {
+              activeProvider: 'gemini',
+              providers: {
+                gemini: {
+                  baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+                  apiKey: 'AIzaTestKey1234567890',
+                  model: 'gemini-2.5-flash',
+                  thinkingMode: 'high',
+                  fetchedModels: [{ id: 'gemini-4-hydrogen', supportsThinking: true }],
+                },
+              },
+            },
+          }),
+      },
+    };
+    const loaded = loadNumaState();
+    assert.equal(
+      loaded.aiConfig.providers.gemini.baseUrl,
+      'https://generativelanguage.googleapis.com/v1beta'
+    );
+    assert.equal(loaded.aiConfig.providers.gemini.thinkingMode, 'high');
+    assert.equal(loaded.aiConfig.providers.gemini.fetchedModels?.[0].id, 'gemini-4-hydrogen');
+  } finally {
+    (globalThis as Record<string, unknown>).window = prevWindow;
+  }
+});
+
