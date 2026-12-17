@@ -997,6 +997,10 @@ export function SettingsView({
           )}
         </div>
       </section>
+
+      <footer className="pt-1 text-center text-[11px] font-num tabular-nums text-[#A1A1AA] dark:text-[#71717A]">
+        Numa v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'} · 本地毫秒出题引擎
+      </footer>
     </div>
   );
 }

@@ -4,18 +4,48 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
+
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Resolve Version
+        id: meta
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [[ ! "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::package.json version '$VERSION' must follow MAJOR.MINOR.PATCH SemVer"
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            VERSION_CODE=1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "apk_name=Numa-v$VERSION.apk" >> "$GITHUB_OUTPUT"
+          echo "Resolved Numa v$VERSION (Android versionCode=$VERSION_CODE)"
 
       - name: Build Web & Generate Config
         run: |
@@ -25,16 +55,54 @@ jobs:
           printf '{"appId":"com.numa.mentalmath","appName":"Numa","webDir":"dist","plugins":{"CapacitorHttp":{"enabled":true}}}\n' > capacitor.config.json
 
       - name: Build Android APK
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
         run: |
           npm install @capacitor/core@^8 @capacitor/cli@^8 @capacitor/android@^8 --legacy-peer-deps
           if [ ! -d "android" ]; then npx cap add android; fi
           npx cap sync android
+          node -e '
+            const fs = require("fs");
+            const gradlePath = "android/app/build.gradle";
+            let content = fs.readFileSync(gradlePath, "utf8");
+            content = content
+              .replace(/versionCode\s+\d+/, `versionCode ${process.env.VERSION_CODE}`)
+              .replace(/versionName\s+"[^"]*"/, `versionName "${process.env.VERSION}"`);
+            fs.writeFileSync(gradlePath, content);
+          '
+          grep -E "versionCode|versionName" android/app/build.gradle
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+          cd ..
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
 
-      - name: Upload APK
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: Numa-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: Numa-APK-${{ steps.meta.outputs.tag }}
+          path: ${{ steps.meta.outputs.apk_name }}
+
+      - name: Publish GitHub Release for New Version
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists — skipping. Bump package.json version to publish a new APK release."
+            exit 0
+          fi
+          TARGET_ARGS=()
+          if ! git ls-remote --tags origin "refs/tags/$TAG" | grep -q .; then
+            TARGET_ARGS=(--target "$GITHUB_SHA")
+          fi
+          gh release create "$TAG" "$APK_NAME" \
+            "${TARGET_ARGS[@]}" \
+            --title "Numa $TAG" \
+            --generate-notes
