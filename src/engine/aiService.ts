@@ -2,17 +2,29 @@ import type {
   AIConfig,
   AIDiagnosisResult,
   AIStagePlan,
+  AITechniqueLesson,
+  CoachMessage,
   FetchedModelInfo,
+  NetworkProxySettings,
   ProviderConfig,
   ProviderPresetId,
   SessionRecord,
   TagId,
   TagWeight,
+  TechniqueExample,
   ThinkingMode,
 } from '../types/numa';
 import { ALL_TAG_IDS, TAG_CATALOG } from './tagCatalog';
 import { normalizeWeights } from './mathEngine';
-import { buildDiagnosisPayload } from './analytics';
+import {
+  buildDiagnosisPayload,
+  classifyErrorPattern,
+  computeTagStats,
+  ERROR_PATTERN_LABELS,
+  flattenAttempts,
+  formatInputPathTrace,
+} from './analytics';
+import { getTechniqueGuide } from './techniques';
 
 export interface ProviderPresetMeta {
   id: ProviderPresetId;
@@ -740,6 +752,17 @@ export function parseAndValidateDiagnosis(
     throw new Error('诊断结果缺少 diagnosis_summary 字段');
   }
 
+  const habitAnalysis =
+    typeof parsed.habit_analysis === 'string' &&
+    parsed.habit_analysis.trim().length > 0
+      ? parsed.habit_analysis.trim()
+      : undefined;
+  const multiSessionReview =
+    typeof parsed.multi_session_review === 'string' &&
+    parsed.multi_session_review.trim().length > 0
+      ? parsed.multi_session_review.trim()
+      : undefined;
+
   const rawTips = Array.isArray(parsed.tips)
     ? parsed.tips
         .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
@@ -818,6 +841,10 @@ export function parseAndValidateDiagnosis(
     id: `diag_${Date.now().toString(36)}`,
     createdAt: Date.now(),
     diagnosis_summary: summary,
+    ...(habitAnalysis ? { habit_analysis: habitAnalysis } : {}),
+    ...(multiSessionReview
+      ? { multi_session_review: multiSessionReview }
+      : {}),
     tips,
     next_stage: nextStage,
     providerName,
@@ -840,6 +867,97 @@ export function parseAndValidateDiagnosis(
     ...(typeof extras?.thoughtTokens === 'number' && extras.thoughtTokens > 0
       ? { thoughtTokens: extras.thoughtTokens }
       : {}),
+  };
+}
+
+function parseTechniqueExampleList(val: unknown): TechniqueExample[] {
+  if (!Array.isArray(val)) return [];
+  const items: TechniqueExample[] = [];
+  for (const raw of val) {
+    if (!raw || typeof raw !== 'object') continue;
+    const obj = raw as Record<string, unknown>;
+    const expression =
+      typeof obj.expression === 'string' ? obj.expression.trim() : '';
+    const answer =
+      typeof obj.answer === 'string' || typeof obj.answer === 'number'
+        ? String(obj.answer).trim()
+        : '';
+    const rawSteps = Array.isArray(obj.steps)
+      ? obj.steps
+          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          .map((s) => s.trim())
+      : typeof obj.steps === 'string' && obj.steps.trim()
+        ? [obj.steps.trim()]
+        : [];
+    if (!expression || !answer) continue;
+    items.push({
+      expression,
+      steps: rawSteps.length > 0 ? rawSteps.slice(0, 5) : [`得出答案 ${answer}`],
+      answer,
+    });
+    if (items.length >= 4) break;
+  }
+  return items;
+}
+
+export function parseAndValidateTechniqueLesson(
+  rawText: string,
+  tag: TagId | 'general',
+  providerName: string,
+  model: string,
+  extras?: {
+    resolvedModel?: string;
+    latencyMs?: number;
+  }
+): AITechniqueLesson {
+  const parsed = extractJsonFromModelOutput(rawText) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('技巧课程 JSON 根节点必须为对象');
+  }
+
+  const coreMethod =
+    typeof parsed.core_method === 'string' && parsed.core_method.trim().length > 0
+      ? parsed.core_method.trim()
+      : '';
+  if (!coreMethod) {
+    throw new Error('技巧教学内容缺少 core_method 核心口诀');
+  }
+
+  const defaultTitle =
+    tag !== 'general' && tag in TAG_CATALOG
+      ? `${TAG_CATALOG[tag].label}专项速算课`
+      : '个性化心算技巧课';
+
+  const title =
+    typeof parsed.title === 'string' && parsed.title.trim().length > 0
+      ? parsed.title.trim()
+      : defaultTitle;
+
+  const whyItHappens =
+    typeof parsed.why_it_happens === 'string' &&
+    parsed.why_it_happens.trim().length > 0
+      ? parsed.why_it_happens.trim()
+      : '结合近期按键犹豫与高频卡顿，建议先锁定高位整十范围再补尾差。';
+
+  const walkthrough = parseTechniqueExampleList(parsed.walkthrough);
+  const microDrills = parseTechniqueExampleList(parsed.micro_drills);
+
+  return {
+    id: `lesson_${Date.now().toString(36)}`,
+    tag,
+    title,
+    createdAt: Date.now(),
+    providerName,
+    model,
+    ...(extras?.resolvedModel ? { resolvedModel: extras.resolvedModel } : {}),
+    ...(typeof extras?.latencyMs === 'number' && extras.latencyMs >= 0
+      ? { latencyMs: extras.latencyMs }
+      : {}),
+    core_method: coreMethod,
+    why_it_happens: whyItHappens,
+    walkthrough,
+    micro_drills: microDrills,
+    chat: [],
   };
 }
 
@@ -1259,6 +1377,109 @@ function mergeAbortSignals(
   };
 }
 
+let activeNetworkProxy: NetworkProxySettings = {
+  mode: 'auto',
+  host: '127.0.0.1',
+  port: 3066,
+  protocol: 'http',
+};
+
+export function setActiveNetworkProxy(settings?: NetworkProxySettings): void {
+  if (!settings) return;
+  activeNetworkProxy = {
+    mode: settings.mode,
+    host: settings.host.trim() || '127.0.0.1',
+    port:
+      Number.isInteger(settings.port) &&
+      settings.port >= 1 &&
+      settings.port <= 65535
+        ? settings.port
+        : 3066,
+    protocol: settings.protocol === 'socks' ? 'socks' : 'http',
+  };
+}
+
+export function getActiveNetworkProxy(): NetworkProxySettings {
+  return { ...activeNetworkProxy };
+}
+
+export interface NetworkDiagnosticStep {
+  channel: string;
+  ok: boolean;
+  portOpen?: boolean;
+  status?: number;
+  elapsedMs: number;
+  geoBlocked?: boolean;
+  detail: string;
+}
+
+export interface NetworkDiagnosticReport {
+  targetUrl: string;
+  nativeBridgeAvailable: boolean;
+  recommendedProxy?: {
+    host: string;
+    port: number;
+    protocol: 'http' | 'socks';
+    label: string;
+  };
+  geoBlocked: boolean;
+  summary: string;
+  steps: NetworkDiagnosticStep[];
+}
+
+interface NumaHttpPlugin {
+  request: (opts: {
+    url: string;
+    method: string;
+    headers?: Record<string, string>;
+    body?: string;
+    connectTimeout?: number;
+    readTimeout?: number;
+    proxyMode?: 'auto' | 'direct' | 'custom';
+    proxyHost?: string;
+    proxyPort?: number;
+    proxyType?: 'http' | 'socks';
+  }) => Promise<{
+    status: number;
+    headers?: Record<string, string>;
+    body: string;
+    transport?: string;
+  }>;
+  diagnose: (opts: {
+    url: string;
+    headers?: Record<string, string>;
+    proxyMode?: 'auto' | 'direct' | 'custom';
+    proxyHost?: string;
+    proxyPort?: number;
+    proxyType?: 'http' | 'socks';
+  }) => Promise<{
+    steps: NetworkDiagnosticStep[];
+    geoBlocked?: boolean;
+    recommendedProxy?: {
+      host: string;
+      port: number;
+      protocol: 'http' | 'socks';
+      label: string;
+    };
+  }>;
+}
+
+function getNumaHttpPlugin(): NumaHttpPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (
+    window as unknown as {
+      Capacitor?: {
+        Plugins?: { NumaHttp?: NumaHttpPlugin };
+      };
+    }
+  ).Capacitor;
+  const plugin = cap?.Plugins?.NumaHttp;
+  if (plugin && typeof plugin.request === 'function') {
+    return plugin;
+  }
+  return null;
+}
+
 interface CapacitorHttpPlugin {
   request: (opts: {
     url: string;
@@ -1319,95 +1540,68 @@ function normalizeHeaders(headers?: HeadersInit): Record<string, string> {
   return { ...headers };
 }
 
+function racePromiseWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal | null
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    promise.then(
+      (res) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        resolve(res);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function resilientFetch(
   url: string,
   init: RequestInit
 ): Promise<Response> {
-  try {
-    return await fetch(url, init);
-  } catch (primaryErr) {
-    if (
-      init.signal?.aborted ||
-      (primaryErr instanceof Error && primaryErr.name === 'AbortError')
-    ) {
-      throw primaryErr;
-    }
+  const headers = normalizeHeaders(init.headers);
+  const numaHttp = getNumaHttpPlugin();
 
-    const capHttp = getCapacitorHttpPlugin();
-    if (!capHttp) {
-      throw primaryErr;
-    }
+  // Priority 1: Android native pure-TCP + auto Karing/Clash/v2rayNG proxy channel
+  if (numaHttp) {
+    const nativeRes = await racePromiseWithAbort(
+      numaHttp.request({
+        url,
+        method: (init.method ?? 'GET').toUpperCase(),
+        headers,
+        ...(typeof init.body === 'string' ? { body: init.body } : {}),
+        connectTimeout: 10000,
+        readTimeout: 90000,
+        proxyMode: activeNetworkProxy.mode,
+        proxyHost: activeNetworkProxy.host,
+        proxyPort: activeNetworkProxy.port,
+        proxyType: activeNetworkProxy.protocol,
+      }),
+      init.signal
+    );
 
-    const headers = normalizeHeaders(init.headers);
-    let data: unknown = undefined;
-    if (typeof init.body === 'string') {
-      try {
-        data = JSON.parse(init.body);
-      } catch {
-        data = init.body;
-      }
-    } else if (init.body !== undefined && init.body !== null) {
-      data = init.body;
-    }
-
-    const nativePromise = capHttp.request({
-      url,
-      method: (init.method ?? 'GET').toUpperCase(),
-      headers,
-      ...(data !== undefined ? { data } : {}),
-      connectTimeout: 25000,
-      readTimeout: 90000,
-    });
-
-    const signal = init.signal;
-    const nativeRes = await new Promise<{
-      status: number;
-      headers?: Record<string, string>;
-      data: unknown;
-    }>((resolve, reject) => {
-      let settled = false;
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        const abortErr = new Error('The operation was aborted');
-        abortErr.name = 'AbortError';
-        reject(abortErr);
-      };
-      if (signal) {
-        if (signal.aborted) {
-          onAbort();
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-      nativePromise.then(
-        (res) => {
-          if (settled) return;
-          settled = true;
-          signal?.removeEventListener('abort', onAbort);
-          resolve(res);
-        },
-        (fallbackErr) => {
-          if (settled) return;
-          settled = true;
-          signal?.removeEventListener('abort', onAbort);
-          const msg1 =
-            primaryErr instanceof Error
-              ? primaryErr.message
-              : String(primaryErr);
-          const msg2 =
-            fallbackErr instanceof Error
-              ? fallbackErr.message
-              : String(fallbackErr);
-          reject(new Error(`${msg1}；原生回退失败：${msg2}`));
-        }
-      );
-    });
-
-    const responseBody =
-      typeof nativeRes.data === 'string'
-        ? nativeRes.data
-        : JSON.stringify(nativeRes.data ?? {});
     const respHeaders = new Headers();
     if (nativeRes.headers) {
       for (const [k, v] of Object.entries(nativeRes.headers)) {
@@ -1415,7 +1609,7 @@ async function resilientFetch(
           try {
             respHeaders.set(k, v);
           } catch {
-            // Ignore restricted header names
+            // Ignore restricted headers
           }
         }
       }
@@ -1423,11 +1617,107 @@ async function resilientFetch(
     if (!respHeaders.has('content-type')) {
       respHeaders.set('content-type', 'application/json');
     }
-    return new Response(responseBody, {
+    if (nativeRes.transport) {
+      respHeaders.set('x-numa-transport', nativeRes.transport);
+    }
+    return new Response(nativeRes.body ?? '', {
       status: nativeRes.status || 200,
       headers: respHeaders,
     });
   }
+
+  // Priority 2: Standard WebView/Browser fetch (with bounded fallback to CapacitorHttp if present)
+  const capHttp = getCapacitorHttpPlugin();
+  let primaryErr: unknown;
+
+  try {
+    if (!capHttp) {
+      const res = await fetch(url, init);
+      return res;
+    }
+
+    const webAttemptController = new AbortController();
+    const webTimer = setTimeout(() => webAttemptController.abort(), 8000);
+    const onExtAbort = () => webAttemptController.abort();
+    if (init.signal) {
+      if (init.signal.aborted) webAttemptController.abort();
+      else init.signal.addEventListener('abort', onExtAbort, { once: true });
+    }
+    try {
+      return await fetch(url, {
+        ...init,
+        signal: webAttemptController.signal,
+      });
+    } finally {
+      clearTimeout(webTimer);
+      init.signal?.removeEventListener('abort', onExtAbort);
+    }
+  } catch (err) {
+    primaryErr = err;
+    if (init.signal?.aborted) {
+      throw err;
+    }
+    if (!capHttp) {
+      throw err;
+    }
+  }
+
+  let data: unknown = undefined;
+  if (typeof init.body === 'string') {
+    try {
+      data = JSON.parse(init.body);
+    } catch {
+      data = init.body;
+    }
+  } else if (init.body !== undefined && init.body !== null) {
+    data = init.body;
+  }
+
+  const nativeRes = await racePromiseWithAbort(
+    capHttp.request({
+      url,
+      method: (init.method ?? 'GET').toUpperCase(),
+      headers,
+      ...(data !== undefined ? { data } : {}),
+      connectTimeout: 20000,
+      readTimeout: 90000,
+    }),
+    init.signal
+  ).catch((fallbackErr) => {
+    if (fallbackErr instanceof Error && fallbackErr.name === 'AbortError') {
+      throw fallbackErr;
+    }
+    const msg1 =
+      primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+    const msg2 =
+      fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+    throw new Error(`${msg1}；原生回退失败：${msg2}`);
+  });
+
+  const responseBody =
+    typeof nativeRes.data === 'string'
+      ? nativeRes.data
+      : JSON.stringify(nativeRes.data ?? {});
+  const respHeaders = new Headers();
+  if (nativeRes.headers) {
+    for (const [k, v] of Object.entries(nativeRes.headers)) {
+      if (typeof v === 'string') {
+        try {
+          respHeaders.set(k, v);
+        } catch {
+          // Ignore restricted header names
+        }
+      }
+    }
+  }
+  if (!respHeaders.has('content-type')) {
+    respHeaders.set('content-type', 'application/json');
+  }
+  respHeaders.set('x-numa-transport', 'capacitor-http');
+  return new Response(responseBody, {
+    status: nativeRes.status || 200,
+    headers: respHeaders,
+  });
 }
 
 export function formatNetworkError(
@@ -1439,15 +1729,152 @@ export function formatNetworkError(
   const native = isCapacitorNative();
   if (useGeminiNative) {
     if (native) {
-      return `无法连接 Google AI Studio（${rawMsg}）。若开启了 Karing VPN：请切换到美国/日本/新加坡节点（避开香港），确认已启用 TUN 模式并将 Numa / generativelanguage.googleapis.com 加入代理分流规则后重试。`;
+      return `无法连接 Google AI Studio（${rawMsg}）。请点击「设置 → 一键网络诊断」，确认 Karing 端口 (3066/3067) 或 TUN 模式正常且节点位于美/日/新加坡。`;
     }
-    return `无法连接 Google AI Studio（${rawMsg}）。若使用 Karing VPN 请切至美/日/新节点并开启 TUN 分流；若在网页端测试，部分网络或 CORS 也可能拦截直连。`;
+    return `无法连接 Google AI Studio（${rawMsg}）。若使用 Karing VPN 请切至美/日/新节点并开启 TUN 分流；网页端调试若受限 CORS，建议在 Android APK（内置纯 TCP/自动代理探测）中使用。`;
   }
   const actionLabel =
     scene === 'models' ? '抓取模型' : scene === 'test' ? '连通性测试' : 'AI 诊断';
   return native
-    ? `${actionLabel}网络连接失败（${rawMsg}）。请检查当前网络、VPN 分流规则或接口地址。`
+    ? `${actionLabel}网络连接失败（${rawMsg}）。可使用「设置 → 一键网络诊断」检查通道与代理端口。`
     : `${actionLabel}请求被拦截或连接失败（若在网页端测试，部分接口可能限制浏览器 CORS，安装 Android APK 后可直连）：${rawMsg}`;
+}
+
+export async function diagnoseProviderNetwork(
+  providerId: ProviderPresetId,
+  config: ProviderConfig,
+  proxySettings: NetworkProxySettings = activeNetworkProxy
+): Promise<NetworkDiagnosticReport> {
+  const meta = getProviderMeta(providerId);
+  const baseUrl = config.baseUrl.trim() || meta.defaultBaseUrl;
+  const useGeminiNative = isGeminiNativeProvider(providerId, baseUrl);
+  const targetUrl = useGeminiNative
+    ? buildGeminiModelsUrl(baseUrl)
+    : buildModelsUrl(baseUrl);
+
+  const headers: Record<string, string> = {};
+  if (config.apiKey.trim()) {
+    if (useGeminiNative) {
+      headers['x-goog-api-key'] = config.apiKey.trim();
+    } else {
+      headers.Authorization = `Bearer ${config.apiKey.trim()}`;
+    }
+  }
+
+  const numaHttp = getNumaHttpPlugin();
+  if (numaHttp && typeof numaHttp.diagnose === 'function') {
+    try {
+      const nativeDiag = await numaHttp.diagnose({
+        url: targetUrl,
+        headers,
+        proxyMode: proxySettings.mode,
+        proxyHost: proxySettings.host,
+        proxyPort: proxySettings.port,
+        proxyType: proxySettings.protocol,
+      });
+
+      const steps = Array.isArray(nativeDiag.steps) ? nativeDiag.steps : [];
+      const okStep = steps.find((s) => s.ok);
+      const geoBlocked = Boolean(
+        nativeDiag.geoBlocked || steps.some((s) => s.geoBlocked)
+      );
+
+      let summary = '';
+      if (geoBlocked) {
+        summary =
+          '网络已打通但触发 Google 地区限制（User location is not supported，常见于香港节点），请在 Karing 换用日本/美国/新加坡节点。';
+      } else if (okStep) {
+        summary = `已找到可用通道：${okStep.channel}（${okStep.elapsedMs}ms），后续请求将优先复用该通路。`;
+      } else {
+        summary =
+          '直连与本机代理端口 (3066/3067/7890/10809) 均未连通：请确认 Karing 已开启服务；若开启 TUN 仍不通，请在 Karing「设置 → 端口」开启本地端口并允许局域网/本机回环，或放行 Numa。';
+      }
+
+      return {
+        targetUrl,
+        nativeBridgeAvailable: true,
+        recommendedProxy: nativeDiag.recommendedProxy,
+        geoBlocked,
+        summary,
+        steps,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        targetUrl,
+        nativeBridgeAvailable: true,
+        geoBlocked: false,
+        summary: `原生诊断执行异常：${msg}`,
+        steps: [
+          {
+            channel: '原生诊断桥接',
+            ok: false,
+            elapsedMs: 0,
+            detail: msg,
+          },
+        ],
+      };
+    }
+  }
+
+  // Browser / non-NumaHttp environment fallback diagnostic
+  const { signal, cleanup } = mergeAbortSignals(10000);
+  const start = performance.now();
+  try {
+    const res = await fetch(targetUrl, {
+      method: 'GET',
+      headers,
+      signal,
+    });
+    const elapsedMs = Math.round(performance.now() - start);
+    const bodyText = res.ok ? '' : await res.text().catch(() => '');
+    const geoBlocked = /User location is not supported|location is not supported/i.test(
+      bodyText
+    );
+    const ok = res.ok || res.status === 401 || res.status === 403;
+    return {
+      targetUrl,
+      nativeBridgeAvailable: false,
+      geoBlocked,
+      summary: geoBlocked
+        ? '当前节点触发 Google 地区限制（请切换美/日/新加坡节点）。'
+        : res.ok
+          ? `浏览器通道直连成功（HTTP ${res.status} · ${elapsedMs}ms）。`
+          : `目标可到达（HTTP ${res.status} · ${elapsedMs}ms），请核对 API Key 权限或配额。`,
+      steps: [
+        {
+          channel: '浏览器 fetch',
+          ok: ok && !geoBlocked,
+          status: res.status,
+          elapsedMs,
+          geoBlocked,
+          detail: res.ok
+            ? '响应正常'
+            : mapHttpError(res.status, bodyText).slice(0, 120),
+        },
+      ],
+    };
+  } catch (err) {
+    const elapsedMs = Math.round(performance.now() - start);
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      targetUrl,
+      nativeBridgeAvailable: false,
+      geoBlocked: false,
+      summary:
+        '浏览器端直连失败（可能为代理未接管浏览器或 CORS 拦截）。建议在 Android APK 中运行诊断，APK 内置 NumaHttp 原生通道会自动探测 Karing 3066/3067 端口。',
+      steps: [
+        {
+          channel: '浏览器 fetch',
+          ok: false,
+          elapsedMs,
+          detail: msg,
+        },
+      ],
+    };
+  } finally {
+    cleanup();
+  }
 }
 
 export interface FetchModelsResult {
@@ -1610,6 +2037,7 @@ export interface ConnectionTestResult {
   resolvedModel?: string;
   thoughtTokens?: number;
   fallbackNote?: string;
+  transport?: string;
 }
 
 export async function testAIConnection(
@@ -1695,12 +2123,14 @@ export async function testAIConnection(
         };
       }
 
+      const transport = res.headers.get('x-numa-transport') || undefined;
       const resolvedLabel = extracted.resolvedModel
         ? `（实测模型 ${extracted.resolvedModel}）`
         : '';
       const thoughtHint = extracted.thoughtTokens
         ? `，思考 ${extracted.thoughtTokens} tok`
         : '';
+      const transportHint = transport ? `，通道 ${transport}` : '';
       const fallbackSuffix = fallbackNote ? `；${fallbackNote}` : '';
       return {
         ok: true,
@@ -1708,7 +2138,8 @@ export async function testAIConnection(
         resolvedModel: extracted.resolvedModel,
         thoughtTokens: extracted.thoughtTokens,
         fallbackNote,
-        message: `连接成功 (${latencyMs} ms)，请求 ${modelId} 响应正常${resolvedLabel}${thoughtHint}${fallbackSuffix}`,
+        transport,
+        message: `连接成功 (${latencyMs} ms)，请求 ${modelId} 响应正常${resolvedLabel}${thoughtHint}${transportHint}${fallbackSuffix}`,
       };
     }
 
@@ -1776,12 +2207,14 @@ export async function testAIConnection(
       };
     }
 
+    const transport = res.headers.get('x-numa-transport') || undefined;
     const resolvedLabel = extracted.resolvedModel
       ? `（实测模型 ${extracted.resolvedModel}）`
       : '';
     const thoughtHint = extracted.thoughtTokens
       ? `，思考 ${extracted.thoughtTokens} tok`
       : '';
+    const transportHint = transport ? `，通道 ${transport}` : '';
     const fallbackSuffix = fallbackNote ? `；${fallbackNote}` : '';
     return {
       ok: true,
@@ -1789,7 +2222,8 @@ export async function testAIConnection(
       resolvedModel: extracted.resolvedModel,
       thoughtTokens: extracted.thoughtTokens,
       fallbackNote,
-      message: `连接成功 (${latencyMs} ms)，请求 ${config.model.trim()} 响应正常${resolvedLabel}${thoughtHint}${fallbackSuffix}`,
+      transport,
+      message: `连接成功 (${latencyMs} ms)，请求 ${config.model.trim()} 响应正常${resolvedLabel}${thoughtHint}${transportHint}${fallbackSuffix}`,
     };
   } catch (err) {
     const latencyMs = Math.round(performance.now() - start);
@@ -1827,11 +2261,18 @@ export function buildDiagnosisSystemPrompt(): string {
 【合法的题型标签清单 (weights[].tag 必须严格从此列表选取)】
 ${tagReference}
 
+【输入字段说明（请充分结合分析）】
+- input_habit_profile：包含首键反应耗时（思考时间）、输入用时、退格自纠率、改错但最终仍出错比例、冲动快错率、卡顿迟疑率及常见错误原因分布。
+- multi_session_retrospective：包含跨轮次对比（早期 vs 近期正确率与速度变化）、中位/P90 稳定性比、末段疲劳度变化、整体风格判断（impulsive / hesitant / steady）与关键洞察。
+- typical_mistakes[].inputPathTrace：记录用户完整按键轨迹（例如 "1 → 2 → ⌫ → 3 → ✓"），可用于判断用户最初卡在哪个数字、是否边想边删或小数点/借位犹豫。
+
 【必须返回的 JSON 结构】
 {
-  "diagnosis_summary": "一段 80~160 字的温暖鼓励式中文分析，明确指出当前优势与具体薄弱点（如借位慢、小数点易错、某题型准确率低）。",
+  "diagnosis_summary": "一段 90~180 字的温暖且一针见血的中文分析，明确指出当前优势、薄弱题型与最显著的做题习惯成因。",
+  "habit_analysis": "一段 60~120 字的输入习惯深度拆解，明确解释用户为什么会错或为什么变慢（例如：首键很快但末尾频繁退格说明未算完就抢答，或 P90 过高说明特定进借位卡顿）。",
+  "multi_session_review": "一段 60~120 字的跨轮次复盘总结，对比近期与早期表现的变化、稳定性与末段疲劳情况，给出下阶段节奏建议。",
   "tips": [
-    "第 1 条针对当前弱项的实用心算/速算技巧（带简短心算思路示例）",
+    "第 1 条针对当前弱项与按键习惯的实用心算/速算技巧（带具体算式拆解示例）",
     "第 2 条实用速算技巧",
     "第 3 条实用速算技巧（可选）"
   ],
@@ -2107,4 +2548,364 @@ export async function requestAIDiagnosis(
   } finally {
     cleanup();
   }
+}
+
+interface CallModelTextOptions {
+  aiConfig: AIConfig;
+  systemPrompt: string;
+  userMessages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  jsonMode?: boolean;
+  timeoutMs?: number;
+}
+
+async function callAIModelText(opts: CallModelTextOptions): Promise<{
+  text: string;
+  resolvedModel?: string;
+  providerName: string;
+  model: string;
+  latencyMs: number;
+}> {
+  const { aiConfig, systemPrompt, userMessages, jsonMode = false, timeoutMs = 60000 } = opts;
+  const providerId = aiConfig.activeProvider;
+  const config = aiConfig.providers[providerId];
+  const meta = getProviderMeta(providerId);
+  const apiKey = config?.apiKey?.trim() ?? '';
+  const baseUrl = config?.baseUrl?.trim() || meta.defaultBaseUrl;
+  const model = config?.model?.trim() ?? '';
+
+  if (!apiKey) {
+    throw new Error(`请先在设置中填写 ${meta.shortName} 的 API Key`);
+  }
+  if (!baseUrl) {
+    throw new Error(`请先填写 ${meta.shortName} 的 Base URL`);
+  }
+  if (!model) {
+    throw new Error(`请先填写或抓取 ${meta.shortName} 的模型名称`);
+  }
+
+  const useGeminiNative = isGeminiNativeProvider(providerId, baseUrl);
+  const effectiveThinking = resolveEffectiveThinkingMode(
+    providerId,
+    model,
+    config?.thinkingMode,
+    baseUrl
+  );
+
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const runOnce = async (allowThinking: boolean, allowJsonFormat: boolean) => {
+    if (useGeminiNative) {
+      const url = buildGeminiGenerateUrl(baseUrl, model);
+      const thinkingConfig = allowThinking
+        ? buildGeminiThinkingConfig(model, effectiveThinking)
+        : undefined;
+      const body = {
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents: userMessages.map((msg) => ({
+          role: msg.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: msg.content }],
+        })),
+        generationConfig: {
+          temperature: jsonMode ? 0.3 : 0.45,
+          maxOutputTokens: 2048,
+          ...(allowJsonFormat && jsonMode
+            ? { responseMimeType: 'application/json' }
+            : {}),
+          ...(thinkingConfig ? { thinkingConfig } : {}),
+        },
+      };
+
+      const res = await resilientFetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      const rawText = await res.text();
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try {
+          const parsed = JSON.parse(rawText) as { error?: { message?: string } };
+          if (parsed?.error?.message) msg = parsed.error.message;
+        } catch {
+          if (rawText.trim()) msg = rawText.trim().slice(0, 220);
+        }
+        const err = new Error(msg) as Error & { status?: number };
+        err.status = res.status;
+        throw err;
+      }
+
+      const data = JSON.parse(rawText) as unknown;
+      const extracted = extractGeminiResponseContent(data);
+      if (!extracted.text) {
+        if (extracted.finishReason === 'MAX_TOKENS') {
+          throw new Error('模型输出被思考 Token 占满，请将思考深度调低后重试');
+        }
+        throw new Error('模型返回为空，请检查模型名称或稍后重试');
+      }
+      return {
+        text: extracted.text,
+        resolvedModel: extracted.resolvedModel,
+        providerName: meta.name,
+        model: normalizeGeminiModelId(model),
+        latencyMs: Math.max(1, Date.now() - startedAt),
+      };
+    }
+
+    const url = buildEndpointUrl(baseUrl);
+    const thinkingParams = allowThinking
+      ? buildOpenAIThinkingParams(providerId, model, effectiveThinking)
+      : {};
+    const body = {
+      model,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        ...userMessages.map((msg) => ({
+          role: msg.role,
+          content: msg.content,
+        })),
+      ],
+      temperature: jsonMode ? 0.3 : 0.45,
+      max_tokens: 2048,
+      ...(allowJsonFormat && jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      ...thinkingParams,
+    };
+
+    const res = await resilientFetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    const rawText = await res.text();
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const parsed = JSON.parse(rawText) as { error?: { message?: string } };
+        if (parsed?.error?.message) msg = parsed.error.message;
+      } catch {
+        if (rawText.trim()) msg = rawText.trim().slice(0, 220);
+      }
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+
+    const data = JSON.parse(rawText) as unknown;
+    const extracted = extractOpenAIResponseContent(data);
+    if (!extracted.text) {
+      if (extracted.hasReasoningOnly || extracted.finishReason === 'length') {
+        throw new Error('推理过程占满了输出额度，请调低思考档位或切换高速模型后重试');
+      }
+      throw new Error('模型未返回有效内容，请重试');
+    }
+
+    return {
+      text: extracted.text,
+      resolvedModel: extracted.resolvedModel,
+      providerName: meta.name,
+      model,
+      latencyMs: Math.max(1, Date.now() - startedAt),
+    };
+  };
+
+  try {
+    try {
+      return await runOnce(true, true);
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      const msg = err instanceof Error ? err.message : '';
+      const isParamIssue =
+        status === 400 &&
+        /thinking|reasoning_effort|enable_thinking|budget|level|response_format|responseMimeType|unsupported/i.test(
+          msg
+        );
+      if (isParamIssue) {
+        return await runOnce(false, false);
+      }
+      throw err;
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('AI 技巧生成超时，请检查网络或代理通道后重试');
+    }
+    if (
+      err instanceof Error &&
+      /Failed to fetch|NetworkError|timed out|socket|connect|ECONNREFUSED|ECONNRESET|SSL/i.test(
+        err.message
+      )
+    ) {
+      throw new Error(formatNetworkError(err, 'diagnosis', useGeminiNative));
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Request an AI-powered personalized mental math technique lesson tailored to the user's
+ * mistakes and per-keystroke input path habits for a target tag (or weakest area).
+ */
+export async function requestAITechniqueLesson(
+  aiConfig: AIConfig,
+  tag: TagId | 'general',
+  sessions: SessionRecord[],
+  currentPlan: AIStagePlan,
+  customQuestion?: string
+): Promise<AITechniqueLesson> {
+  const tagInfo = tag !== 'general' ? TAG_CATALOG[tag] : null;
+  const staticGuide = tag !== 'general' ? getTechniqueGuide(tag) : null;
+  const payload = buildDiagnosisPayload(sessions, currentPlan);
+
+  const relevantRecords = sessions
+    .flatMap((s) => s.records)
+    .filter((r) => (tag === 'general' ? !r.isCorrect || r.selfCorrected : r.primaryTag === tag))
+    .slice(-15)
+    .map((r) => ({
+      expression: r.expression,
+      correctAnswer: r.correctAnswer,
+      userInput: r.userInput,
+      isCorrect: r.isCorrect,
+      durationMs: r.durationMs,
+      firstKeyMs: r.firstKeyMs,
+      backspaceCount: r.backspaceCount,
+      selfCorrected: r.selfCorrected,
+      errorPattern: r.errorPattern,
+      inputPathTrace: formatInputPathTrace(r),
+    }));
+
+  const systemPrompt = `你是 Numa 专属心算速算教练。请结合用户真实做题记录和每一次按键输入路径（inputPathTrace），针对指定题型总结一针见血的心算技巧与作答节奏修正方案。
+
+请严格只输出一个合法 JSON 对象，禁止使用 Markdown 代码块或任何额外解释文字：
+{
+  "title": "8~18字课程标题（例如：两位数借位减法·凑整破十提速课）",
+  "core_method": "40~100字核心速算口诀与一步到位拆解法则，务必通俗直观",
+  "why_it_happens": "60~140字习惯归因：明确结合用户的输入轨迹、首键反应耗时、退格删改次数说明错因或卡顿点",
+  "walkthrough": [
+    {
+      "expression": "具体示范算式（优先取自用户真实错题/慢题）",
+      "steps": ["第1步拆解...", "第2步心算...", "第3步校验与按键节奏..."],
+      "answer": "正确答案"
+    }
+  ],
+  "micro_drills": [
+    {
+      "expression": "举一反三同类微练习题1",
+      "steps": ["速算拆解提示..."],
+      "answer": "答案"
+    },
+    {
+      "expression": "举一反三同类微练习题2",
+      "steps": ["速算拆解提示..."],
+      "answer": "答案"
+    }
+  ]
+}`;
+
+  const userPayload = {
+    targetTag: tag,
+    tagLabel: tagInfo?.label ?? '综合薄弱项',
+    tagLevel: tagInfo?.level ?? 'ALL',
+    offlineBaselineGuide: staticGuide
+      ? {
+          name: staticGuide.name,
+          mnemonic: staticGuide.mnemonic,
+          formula: staticGuide.formula,
+          pitfall: staticGuide.pitfall,
+        }
+      : null,
+    userQuestion: customQuestion?.trim() || null,
+    inputHabitProfile: payload.input_habit_profile,
+    multiSessionRetrospective: payload.multi_session_retrospective,
+    recentRelevantAttempts: relevantRecords,
+    typicalMistakes: payload.typical_mistakes.slice(0, 8),
+  };
+
+  const result = await callAIModelText({
+    aiConfig,
+    systemPrompt,
+    userMessages: [
+      {
+        role: 'user',
+        content: `请为我定制这个专项的心算技巧与习惯纠正课程：\n${JSON.stringify(
+          userPayload,
+          null,
+          2
+        )}`,
+      },
+    ],
+    jsonMode: true,
+    timeoutMs: 65000,
+  });
+
+  return parseAndValidateTechniqueLesson(
+    result.text,
+    tag,
+    result.providerName,
+    result.model,
+    {
+      resolvedModel: result.resolvedModel,
+      latencyMs: result.latencyMs,
+    }
+  );
+}
+
+/**
+ * Multi-turn follow-up Q&A inside a saved AI Technique Coach lesson.
+ */
+export async function requestAICoachReply(
+  aiConfig: AIConfig,
+  lesson: AITechniqueLesson,
+  history: CoachMessage[],
+  userQuestion: string
+): Promise<string> {
+  const question = userQuestion.trim();
+  if (!question) {
+    throw new Error('请输入你想追问的问题');
+  }
+
+  const walkthroughSummary = lesson.walkthrough
+    .slice(0, 2)
+    .map((w) => `${w.expression} = ${w.answer} (${w.steps.join(' -> ')})`)
+    .join('\n');
+
+  const systemPrompt = `你是 Numa 随身速算与输入习惯教练。当前正在辅导用户的专项课程如下：
+- 课程主题：${lesson.title}
+- 题型标签：${lesson.tag}
+- 核心技巧：${lesson.core_method}
+- 习惯成因：${lesson.why_it_happens}
+- 例题拆解：\n${walkthroughSummary || '暂无'}
+
+请用简洁温暖的中文直接回答用户追问（300字以内），优先给出具体数字拆分例子和键盘按键节奏建议。`;
+
+  const recentHistory = history.slice(-8).map((m) => ({
+    role: m.role,
+    content: m.content,
+  }));
+
+  const result = await callAIModelText({
+    aiConfig,
+    systemPrompt,
+    userMessages: [
+      ...recentHistory,
+      { role: 'user', content: question },
+    ],
+    jsonMode: false,
+    timeoutMs: 50000,
+  });
+
+  return result.text;
 }

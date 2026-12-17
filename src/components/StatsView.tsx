@@ -10,12 +10,26 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { BarChart3, CheckCircle2, Flame, Play, RotateCcw } from 'lucide-react';
+import {
+  BarChart3,
+  CheckCircle2,
+  ChevronDown,
+  Flame,
+  GraduationCap,
+  Minus,
+  Play,
+  RotateCcw,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
 import type { LevelId, ReviewItem, SessionRecord, TagId } from '../types/numa';
 import {
   computeDailyTrends,
+  computeMultiSessionReview,
   computeTagStats,
+  ERROR_PATTERN_LABELS,
   flattenAttempts,
+  formatInputPathTrace,
 } from '../engine/analytics';
 import { LEVEL_CATALOG, TAG_CATALOG } from '../engine/tagCatalog';
 
@@ -27,12 +41,13 @@ interface StatsViewProps {
   onStartPlacement: () => void;
   onStartReviewDrill: () => void;
   onStartWeakTagsDrill: (tags: TagId[]) => void;
+  onOpenCoachForTag?: (tag: TagId) => void;
   onLoadDemoData: () => void;
 }
 
 type FilterKey = 'weak' | LevelId;
 type ChartMode = 'accuracy' | 'latency';
-type HubTab = 'review' | 'tags' | 'mistakes';
+type HubTab = 'review' | 'tags' | 'sessions' | 'mistakes';
 
 export function StatsView({
   sessions,
@@ -42,6 +57,7 @@ export function StatsView({
   onStartPlacement,
   onStartReviewDrill,
   onStartWeakTagsDrill,
+  onOpenCoachForTag,
   onLoadDemoData,
 }: StatsViewProps) {
   const [chartMode, setChartMode] = useState<ChartMode>('accuracy');
@@ -49,6 +65,7 @@ export function StatsView({
     reviewQueue.length > 0 ? 'review' : 'tags'
   );
   const [filter, setFilter] = useState<FilterKey>('weak');
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const prevSessionsCountRef = useRef(sessions.length);
 
   useEffect(() => {
@@ -61,6 +78,14 @@ export function StatsView({
   const allAttempts = useMemo(() => flattenAttempts(sessions), [sessions]);
   const tagStats = useMemo(() => computeTagStats(allAttempts), [allAttempts]);
   const trends = useMemo(() => computeDailyTrends(sessions), [sessions]);
+  const multiReview = useMemo(
+    () => computeMultiSessionReview(sessions),
+    [sessions]
+  );
+  const recentSessions = useMemo(
+    () => [...sessions].sort((a, b) => b.finishedAt - a.finishedAt).slice(0, 12),
+    [sessions]
+  );
 
   const totalQuestions = allAttempts.length;
   const totalCorrect = allAttempts.filter((a) => a.isCorrect).length;
@@ -338,11 +363,154 @@ export function StatsView({
         </div>
       </section>
 
-      {/* Module 3: Unified Weakness, Review Queue & Mistakes Hub */}
+      {/* Module 2.5: Multi-Session Deep Retrospective & Habit Profile */}
+      <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+              多轮深度复盘与习惯画像
+            </h2>
+            <p className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+              基于近 {multiReview.sessionCount} 轮 · {multiReview.totalQuestions} 题按键轨迹分析
+            </p>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0 ${
+              multiReview.speedAccuracyStyle === 'impulsive'
+                ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                : multiReview.speedAccuracyStyle === 'hesitant'
+                  ? 'bg-blue-50 dark:bg-blue-950/40 text-[#2563EB] dark:text-[#60A5FA]'
+                  : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+            }`}
+          >
+            {multiReview.speedAccuracyStyle === 'impulsive'
+              ? '先冲后改型'
+              : multiReview.speedAccuracyStyle === 'hesitant'
+                ? '谨慎复核型'
+                : '稳健直觉型'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="rounded-xl bg-[#FAFAFA] dark:bg-[#141417] border border-[#EAEAEA] dark:border-[#27272A] p-3">
+            <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+              早期 → 近期正确率
+            </div>
+            <div className="mt-1 flex items-baseline gap-1.5 font-num tabular-nums">
+              <span className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                {multiReview.earlierAccuracyPct}% → {multiReview.recentAccuracyPct}%
+              </span>
+              <span
+                className={`text-[11px] font-medium ${
+                  multiReview.accuracyDeltaPct >= 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                ({multiReview.accuracyDeltaPct >= 0 ? '+' : ''}
+                {multiReview.accuracyDeltaPct}%)
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#FAFAFA] dark:bg-[#141417] border border-[#EAEAEA] dark:border-[#27272A] p-3">
+            <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+              中位 P50 / 长尾 P90
+            </div>
+            <div className="mt-1 flex items-baseline gap-1.5 font-num tabular-nums">
+              <span className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                {(multiReview.p50Ms / 1000).toFixed(2)}s / {(multiReview.p90Ms / 1000).toFixed(2)}s
+              </span>
+              <span className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+                ×{multiReview.stabilityRatio}
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#FAFAFA] dark:bg-[#141417] border border-[#EAEAEA] dark:border-[#27272A] p-3">
+            <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+              思考占比 · 退格率
+            </div>
+            <div className="mt-1 font-num tabular-nums text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+              {multiReview.thinkSharePct}% · {multiReview.backspaceRatePct}%
+            </div>
+            <div className="text-[10px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
+              自纠成功 {multiReview.selfCorrectedCount} 题
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#FAFAFA] dark:bg-[#141417] border border-[#EAEAEA] dark:border-[#27272A] p-3">
+            <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+              末段 30% 耐力变化
+            </div>
+            <div className="mt-1 font-num tabular-nums text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+              {multiReview.fatigueAccuracyDeltaPct >= 0 ? '+' : ''}
+              {multiReview.fatigueAccuracyDeltaPct}% ·{' '}
+              {multiReview.fatigueMsDelta >= 0 ? '+' : ''}
+              {(multiReview.fatigueMsDelta / 1000).toFixed(2)}s
+            </div>
+            <div className="text-[10px] text-[#71717A] dark:text-[#A1A1AA]">
+              {multiReview.fatigueAccuracyDeltaPct <= -10 ||
+              multiReview.fatigueMsDelta >= 450
+                ? '后半程注意专注节奏'
+                : '全组耐力输出稳定'}
+            </div>
+          </div>
+        </div>
+
+        {multiReview.errorBreakdown.length > 0 && (
+          <div className="space-y-2 pt-2 border-t border-[#EAEAEA] dark:border-[#27272A]">
+            <div className="text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
+              错题成因分布（按输入轨迹自动归类）
+            </div>
+            <div className="space-y-2">
+              {multiReview.errorBreakdown.slice(0, 3).map((item) => (
+                <div key={item.pattern} className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
+                      {item.label}
+                    </span>
+                    <span className="font-num tabular-nums text-[#52525B] dark:text-[#A1A1AA]">
+                      {item.count} 次 ({item.sharePct}%)
+                    </span>
+                  </div>
+                  <div className="w-full h-1 rounded-full bg-[#F4F4F5] dark:bg-[#1C1C20] overflow-hidden">
+                    <div
+                      className="h-full bg-rose-500"
+                      style={{ width: `${item.sharePct}%` }}
+                    />
+                  </div>
+                  <div className="text-[11px] font-num text-[#71717A] dark:text-[#A1A1AA] truncate">
+                    典型：{item.sampleExpression} → {item.sampleTrace}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {multiReview.insights.length > 0 && (
+          <div className="pt-2 border-t border-[#EAEAEA] dark:border-[#27272A] space-y-1.5">
+            {multiReview.insights.map((line, i) => (
+              <p
+                key={i}
+                className="text-xs leading-relaxed text-[#3F3F46] dark:text-[#D4D4D8] flex gap-2"
+              >
+                <span className="font-num text-[#2563EB] dark:text-[#60A5FA] shrink-0">
+                  ·
+                </span>
+                <span>{line}</span>
+              </p>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Module 3: Unified Weakness, Review Queue, Session Traces & Mistakes Hub */}
       <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] overflow-hidden">
         <div className="p-3 border-b border-[#EAEAEA] dark:border-[#27272A]">
           <div
-            className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F4F4F5] dark:bg-[#141417]"
+            className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#F4F4F5] dark:bg-[#141417]"
             role="tablist"
             aria-label="错题与薄弱项详情分类"
           >
@@ -351,39 +519,52 @@ export function StatsView({
               role="tab"
               aria-selected={hubTab === 'review'}
               onClick={() => setHubTab('review')}
-              className={`h-8 rounded-lg text-xs font-medium font-num tabular-nums transition-[background-color,color] duration-150 ${
+              className={`h-8 rounded-lg text-[11px] font-medium font-num tabular-nums transition-[background-color,color] duration-150 ${
                 hubTab === 'review'
                   ? 'bg-white dark:bg-[#27272A] text-[#09090B] dark:text-[#FAFAFA]'
                   : 'text-[#71717A] dark:text-[#A1A1AA]'
               }`}
             >
-              待消灭 ({reviewQueue.length})
+              待消灭({reviewQueue.length})
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={hubTab === 'tags'}
               onClick={() => setHubTab('tags')}
-              className={`h-8 rounded-lg text-xs font-medium transition-[background-color,color] duration-150 ${
+              className={`h-8 rounded-lg text-[11px] font-medium transition-[background-color,color] duration-150 ${
                 hubTab === 'tags'
                   ? 'bg-white dark:bg-[#27272A] text-[#09090B] dark:text-[#FAFAFA]'
                   : 'text-[#71717A] dark:text-[#A1A1AA]'
               }`}
             >
-              题型表现
+              题型
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={hubTab === 'sessions'}
+              onClick={() => setHubTab('sessions')}
+              className={`h-8 rounded-lg text-[11px] font-medium font-num tabular-nums transition-[background-color,color] duration-150 ${
+                hubTab === 'sessions'
+                  ? 'bg-white dark:bg-[#27272A] text-[#09090B] dark:text-[#FAFAFA]'
+                  : 'text-[#71717A] dark:text-[#A1A1AA]'
+              }`}
+            >
+              复盘({recentSessions.length})
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={hubTab === 'mistakes'}
               onClick={() => setHubTab('mistakes')}
-              className={`h-8 rounded-lg text-xs font-medium font-num tabular-nums transition-[background-color,color] duration-150 ${
+              className={`h-8 rounded-lg text-[11px] font-medium font-num tabular-nums transition-[background-color,color] duration-150 ${
                 hubTab === 'mistakes'
                   ? 'bg-white dark:bg-[#27272A] text-[#09090B] dark:text-[#FAFAFA]'
                   : 'text-[#71717A] dark:text-[#A1A1AA]'
               }`}
             >
-              近期错题 ({recentMistakes.length})
+              错题({recentMistakes.length})
             </button>
           </div>
         </div>
@@ -412,7 +593,7 @@ export function StatsView({
                 </div>
                 <p className="text-xs font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
                   {reviewQueue.length > 0
-                    ? `${wrongReviewCount} 道错题 · ${slowReviewCount} 道卡顿 (>1.5×均耗)`
+                    ? `${wrongReviewCount} 道错题 · ${slowReviewCount} 道卡顿 (>1.5×中位耗时)`
                     : '答错或超时 1.5 倍的题目会自动归集于此'}
                 </p>
               </div>
@@ -443,7 +624,10 @@ export function StatsView({
                               ? `错题且卡顿 (${slowRatio}×)`
                               : item.reason === 'wrong'
                                 ? '历史错题'
-                                : `卡顿 (${slowRatio}×均耗)`}
+                                : `卡顿 (${slowRatio}×基线)`}
+                            {(item.missCount ?? 0) > 1
+                              ? ` · 错${item.missCount}次`
+                              : ''}
                           </div>
                         </div>
                         <div className="text-xs font-num tabular-nums text-[#52525B] dark:text-[#A1A1AA] shrink-0">
@@ -500,19 +684,56 @@ export function StatsView({
               ) : (
                 filteredTagStats.map((item) => {
                   const accPct = Math.round(item.accuracy * 100);
+                  const hesitationPct = Math.round(item.hesitationRate * 100);
                   return (
                     <div key={item.tag} className="py-3 space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <div className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
-                          <span className="font-num text-xs text-[#71717A] dark:text-[#A1A1AA] mr-1.5">
-                            {item.level}
-                          </span>
-                          {item.label}
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA] truncate flex items-center gap-1.5">
+                            <span className="font-num text-xs text-[#71717A] dark:text-[#A1A1AA]">
+                              {item.level}
+                            </span>
+                            <span className="truncate">{item.label}</span>
+                            {item.trend === 'improving' ? (
+                              <TrendingUp
+                                className="w-3.5 h-3.5 text-emerald-500 shrink-0"
+                                aria-label="近期进步"
+                              />
+                            ) : item.trend === 'declining' ? (
+                              <TrendingDown
+                                className="w-3.5 h-3.5 text-rose-500 shrink-0"
+                                aria-label="近期波动下滑"
+                              />
+                            ) : (
+                              <Minus
+                                className="w-3 h-3 text-[#A1A1AA] shrink-0"
+                                aria-label="发挥稳定"
+                              />
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-2 text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
+                            <span>掌控分 {item.masteryScore}</span>
+                            <span>·</span>
+                            <span>
+                              {accPct}% · {(item.avgMs / 1000).toFixed(1)}s · {item.total}题
+                            </span>
+                            {hesitationPct > 15 && (
+                              <span className="px-1.5 py-0.2 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 text-[10px]">
+                                犹豫 {hesitationPct}%
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div className="text-xs font-num tabular-nums text-[#52525B] dark:text-[#A1A1AA] shrink-0">
-                          {accPct}% · {(item.avgMs / 1000).toFixed(1)}s ·{' '}
-                          {item.total}题
-                        </div>
+                        {onOpenCoachForTag && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCoachForTag(item.tag)}
+                            className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-[#F4F4F5] dark:bg-[#141417] text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA] shrink-0 numa-press"
+                          >
+                            <GraduationCap className="w-3 h-3" />
+                            <span>学技巧</span>
+                          </button>
+                        )}
                       </div>
                       <div className="w-full h-1 rounded-full bg-[#F4F4F5] dark:bg-[#1C1C20] overflow-hidden">
                         <div
@@ -547,6 +768,106 @@ export function StatsView({
           </div>
         )}
 
+        {hubTab === 'sessions' && (
+          <div className="divide-y divide-[#EAEAEA] dark:divide-[#27272A] numa-view-in">
+            {recentSessions.map((sess) => {
+              const isOpen = expandedSessionId === sess.id;
+              return (
+                <div key={sess.id} className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedSessionId(isOpen ? null : sess.id)
+                    }
+                    aria-expanded={isOpen}
+                    className="w-full flex items-center justify-between gap-2 text-left"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
+                        {sess.stageName}
+                      </div>
+                      <div className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+                        {new Date(sess.finishedAt).toLocaleString('zh-CN', {
+                          month: '2-digit',
+                          day: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}{' '}
+                        · {Math.round(sess.accuracy * 100)}% ({sess.correctCount}/
+                        {sess.totalQuestions}) · {(sess.avgMs / 1000).toFixed(2)}s
+                      </div>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[#A1A1AA] shrink-0 transition-transform duration-200 ease-out ${
+                        isOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  <div className="numa-collapse" data-open={isOpen}>
+                    <div className="numa-collapse-inner">
+                      <div className="pt-2.5 mt-2.5 space-y-2 border-t border-[#EAEAEA] dark:border-[#27272A]">
+                        {sess.records.map((rec, rIdx) => (
+                          <div
+                            key={rec.id}
+                            className="rounded-xl bg-[#FAFAFA] dark:bg-[#141417] px-3 py-2 space-y-1 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0 font-num tabular-nums">
+                                <span className="text-[#A1A1AA] text-[10px]">
+                                  #{rIdx + 1}
+                                </span>
+                                <span className="font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                                  {rec.expression} = {rec.correctAnswer}
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                    rec.isCorrect
+                                      ? rec.selfCorrected
+                                        ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                                        : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                                  }`}
+                                >
+                                  {rec.isCorrect
+                                    ? rec.selfCorrected
+                                      ? '改对'
+                                      : '一次对'
+                                    : '错'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
+                                  {(rec.durationMs / 1000).toFixed(2)}s
+                                </span>
+                                {(!rec.isCorrect || rec.selfCorrected) &&
+                                  onOpenCoachForTag && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onOpenCoachForTag(rec.primaryTag)
+                                      }
+                                      className="text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA]"
+                                    >
+                                      学技巧
+                                    </button>
+                                  )}
+                              </div>
+                            </div>
+                            <div className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] break-all">
+                              {formatInputPathTrace(rec)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {hubTab === 'mistakes' && (
           <div className="p-4 numa-view-in">
             {recentMistakes.length === 0 ? (
@@ -558,30 +879,56 @@ export function StatsView({
               </div>
             ) : (
               <div className="divide-y divide-[#EAEAEA] dark:divide-[#27272A]">
-                {recentMistakes.map((m) => (
-                  <div
-                    key={m.id}
-                    className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-                        {m.expression} ={' '}
-                        <span className="text-emerald-600 dark:text-emerald-400">
-                          {m.correctAnswer}
-                        </span>
+                {recentMistakes.map((m) => {
+                  const pattern = m.errorPattern;
+                  return (
+                    <div key={m.id} className="py-3 first:pt-0 last:pb-0 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
+                            {m.expression} ={' '}
+                            <span className="text-emerald-600 dark:text-emerald-400">
+                              {m.correctAnswer}
+                            </span>
+                          </div>
+                          <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5 flex items-center flex-wrap gap-1.5">
+                            <span>{TAG_CATALOG[m.primaryTag]?.label ?? m.primaryTag}</span>
+                            <span>·</span>
+                            <span>
+                              误填{' '}
+                              <span className="font-num tabular-nums text-rose-600 dark:text-rose-400">
+                                {m.userInput || '跳过'}
+                              </span>
+                            </span>
+                            {pattern && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-[10px] text-rose-700 dark:text-rose-300">
+                                {ERROR_PATTERN_LABELS[pattern]}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-xs font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
+                            {(m.durationMs / 1000).toFixed(1)}s
+                          </span>
+                          {onOpenCoachForTag && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenCoachForTag(m.primaryTag)}
+                              className="inline-flex items-center gap-1 px-2 h-7 rounded-lg bg-[#F4F4F5] dark:bg-[#141417] text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA] numa-press"
+                            >
+                              <GraduationCap className="w-3 h-3" />
+                              <span>学技巧</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5 truncate">
-                        {TAG_CATALOG[m.primaryTag]?.label ?? m.primaryTag} · 误填{' '}
-                        <span className="font-num tabular-nums text-rose-600 dark:text-rose-400">
-                          {m.userInput || '跳过'}
-                        </span>
+                      <div className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] bg-[#FAFAFA] dark:bg-[#141417] rounded-lg px-2.5 py-1.5 break-all">
+                        路径：{formatInputPathTrace(m)}
                       </div>
                     </div>
-                    <div className="text-xs font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] shrink-0">
-                      {(m.durationMs / 1000).toFixed(1)}s
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

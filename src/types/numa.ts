@@ -41,6 +41,23 @@ export interface Question {
   hasDecimal: boolean;
 }
 
+export type InputEventKind = 'digit' | 'decimal' | 'backspace' | 'clear' | 'submit';
+
+export interface InputStep {
+  t: number; // ms elapsed since question start
+  kind: InputEventKind;
+  key: string; // '0'-'9', '.', '⌫', 'C', '✓'
+  value: string; // input buffer right after this action
+}
+
+export type ErrorPatternId =
+  | 'carry_borrow_10'
+  | 'ones_digit_slip'
+  | 'decimal_shift'
+  | 'digit_transposition'
+  | 'incomplete_input'
+  | 'other_calc_error';
+
 export interface AttemptRecord {
   id: string;
   sessionId: string;
@@ -53,6 +70,14 @@ export interface AttemptRecord {
   level: LevelId;
   primaryTag: TagId;
   tags: string[];
+  inputPath?: InputStep[];
+  firstKeyMs?: number;
+  typingDurationMs?: number;
+  backspaceCount?: number;
+  clearCount?: number;
+  selfCorrected?: boolean;
+  submitMode?: 'auto' | 'manual';
+  errorPattern?: ErrorPatternId;
 }
 
 export type SessionMode = 'placement' | 'plan' | 'level' | 'mistakes' | 'review';
@@ -70,6 +95,11 @@ export interface ReviewItem {
   lastDurationMs: number;
   tagAvgMs: number;
   lastUserInput?: string;
+  missCount?: number;
+  selfCorrected?: boolean;
+  priorityScore?: number;
+  lastInputPath?: InputStep[];
+  lastErrorPattern?: ErrorPatternId;
 }
 
 export interface SessionRecord {
@@ -118,6 +148,8 @@ export interface AIDiagnosisResult {
   id: string;
   createdAt: number;
   diagnosis_summary: string;
+  habit_analysis?: string;
+  multi_session_review?: string;
   tips: string[];
   next_stage: AIStagePlan;
   providerName: string;
@@ -130,6 +162,35 @@ export interface AIDiagnosisResult {
   sourceLastSessionAt?: number;
   thinkingMode?: ThinkingMode;
   thoughtTokens?: number;
+}
+
+export interface TechniqueExample {
+  expression: string;
+  steps: string[];
+  answer: string;
+}
+
+export interface CoachMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: number;
+}
+
+export interface AITechniqueLesson {
+  id: string;
+  tag: TagId | 'general';
+  title: string;
+  createdAt: number;
+  providerName: string;
+  model: string;
+  resolvedModel?: string;
+  latencyMs?: number;
+  core_method: string;
+  why_it_happens: string;
+  walkthrough: TechniqueExample[];
+  micro_drills: TechniqueExample[];
+  chat?: CoachMessage[];
 }
 
 export type ProviderPresetId =
@@ -176,11 +237,21 @@ export interface AIConfig {
   providers: Record<ProviderPresetId, ProviderConfig>;
 }
 
+export type NetworkProxyMode = 'auto' | 'direct' | 'custom';
+
+export interface NetworkProxySettings {
+  mode: NetworkProxyMode;
+  host: string;
+  port: number;
+  protocol: 'http' | 'socks';
+}
+
 export interface AppSettings {
   theme: 'light' | 'dark';
   autoJudge: boolean;
   soundFeedback: boolean;
   defaultQuestionCount: number;
+  networkProxy?: NetworkProxySettings;
 }
 
 export interface NumaState {
@@ -189,6 +260,7 @@ export interface NumaState {
   sessions: SessionRecord[];
   currentPlan: AIStagePlan;
   diagnoses: AIDiagnosisResult[];
+  lessons?: AITechniqueLesson[];
   placementCompleted: boolean;
   estimatedLevel: LevelId;
   resolvedReviewMap: Record<string, number>;

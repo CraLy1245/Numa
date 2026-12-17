@@ -111,7 +111,552 @@ jobs:
             fs.writeFileSync(manifestPath, xml);
           '
 
-          # Patch MainActivity.java so back button at root moves task to background instead of killing process
+          # Add NumaHttpPlugin.java: pure-TCP HttpURLConnection + Karing/Clash/v2rayNG proxy probe
+          cat <<'EOF' > android/app/src/main/java/com/numa/mentalmath/NumaHttpPlugin.java
+          package com.numa.mentalmath;
+
+          import com.getcapacitor.JSArray;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.ByteArrayOutputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.InetSocketAddress;
+          import java.net.Proxy;
+          import java.net.Socket;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+          import java.util.ArrayList;
+          import java.util.Iterator;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          @CapacitorPlugin(name = "NumaHttp")
+          public class NumaHttpPlugin extends Plugin {
+            private static final int MAX_BODY_BYTES = 4 * 1024 * 1024;
+            private final ExecutorService executor = Executors.newCachedThreadPool();
+            private final ConcurrentHashMap<String, ProxySpec> hostProxyCache =
+                new ConcurrentHashMap<>();
+
+            private static final class ProxySpec {
+              final String host;
+              final int port;
+              final String protocol; // "direct" | "http" | "socks"
+              final String label;
+              final String transportId;
+
+              ProxySpec(
+                  String host,
+                  int port,
+                  String protocol,
+                  String label,
+                  String transportId) {
+                this.host = host;
+                this.port = port;
+                this.protocol = protocol;
+                this.label = label;
+                this.transportId = transportId;
+              }
+
+              boolean isDirect() {
+                return "direct".equals(protocol);
+              }
+
+              Proxy toJavaProxy() {
+                if (isDirect()) {
+                  return Proxy.NO_PROXY;
+                }
+                Proxy.Type type =
+                    "socks".equalsIgnoreCase(protocol) ? Proxy.Type.SOCKS : Proxy.Type.HTTP;
+                return new Proxy(type, new InetSocketAddress(host, port));
+              }
+
+              String key() {
+                return isDirect() ? "direct" : (protocol + ":" + host + ":" + port);
+              }
+            }
+
+            private static final ProxySpec DIRECT_SPEC =
+                new ProxySpec(
+                    "", 0, "direct", "纯 TCP 直连 (适配 Karing TUN)", "native-direct");
+
+            private static final ProxySpec[] LOCAL_PROXY_PRESETS = new ProxySpec[] {
+              new ProxySpec(
+                  "127.0.0.1", 3066, "http", "Karing 全局代理 (HTTP 127.0.0.1:3066)", "proxy-http-3066"),
+              new ProxySpec(
+                  "127.0.0.1", 3067, "http", "Karing 规则代理 (HTTP 127.0.0.1:3067)", "proxy-http-3067"),
+              new ProxySpec(
+                  "127.0.0.1", 3066, "socks", "Karing 全局代理 (SOCKS5 127.0.0.1:3066)", "proxy-socks-3066"),
+              new ProxySpec(
+                  "127.0.0.1", 7890, "http", "Clash / Mihomo (HTTP 127.0.0.1:7890)", "proxy-http-7890"),
+              new ProxySpec(
+                  "127.0.0.1", 10809, "http", "v2rayNG HTTP (127.0.0.1:10809)", "proxy-http-10809"),
+              new ProxySpec(
+                  "127.0.0.1", 10808, "socks", "v2rayNG SOCKS5 (127.0.0.1:10808)", "proxy-socks-10808"),
+              new ProxySpec(
+                  "127.0.0.1", 2080, "http", "NekoBox HTTP (127.0.0.1:2080)", "proxy-http-2080"),
+            };
+
+            private static final class HttpResponsePayload {
+              final int status;
+              final JSObject headers;
+              final String body;
+
+              HttpResponsePayload(int status, JSObject headers, String body) {
+                this.status = status;
+                this.headers = headers;
+                this.body = body;
+              }
+            }
+
+            @Override
+            protected void handleOnDestroy() {
+              executor.shutdownNow();
+              super.handleOnDestroy();
+            }
+
+            private static boolean isPortOpen(String host, int port, int timeoutMs) {
+              if (host == null || host.isEmpty() || port <= 0 || port > 65535) {
+                return false;
+              }
+              try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress(host, port), timeoutMs);
+                return true;
+              } catch (IOException e) {
+                return false;
+              }
+            }
+
+            private static ProxySpec getSystemProxySpec() {
+              String host = System.getProperty("https.proxyHost");
+              String portStr = System.getProperty("https.proxyPort");
+              if (host == null || host.trim().isEmpty()) {
+                host = System.getProperty("http.proxyHost");
+                portStr = System.getProperty("http.proxyPort");
+              }
+              if (host == null || host.trim().isEmpty()) {
+                return null;
+              }
+              int port = 8080;
+              try {
+                if (portStr != null && !portStr.trim().isEmpty()) {
+                  port = Integer.parseInt(portStr.trim());
+                }
+              } catch (NumberFormatException ignored) {
+                return null;
+              }
+              if (port < 1 || port > 65535) {
+                return null;
+              }
+              String trimmedHost = host.trim();
+              return new ProxySpec(
+                  trimmedHost,
+                  port,
+                  "http",
+                  "系统代理 (HTTP " + trimmedHost + ":" + port + ")",
+                  "proxy-system-" + port);
+            }
+
+            private static boolean preferProxyFirstForHost(String host) {
+              if (host == null) return false;
+              String lower = host.toLowerCase(Locale.ROOT);
+              return lower.contains("googleapis.com")
+                  || lower.contains("generativelanguage")
+                  || lower.contains("openai.com")
+                  || lower.contains("anthropic.com")
+                  || lower.contains("openrouter.ai")
+                  || lower.contains("groq.com");
+            }
+
+            private static void addUniqueCandidate(
+                List<ProxySpec> target, List<String> seen, ProxySpec spec) {
+              if (spec == null) return;
+              String k = spec.key();
+              if (!seen.contains(k)) {
+                seen.add(k);
+                target.add(spec);
+              }
+            }
+
+            private HttpResponsePayload executeHttp(
+                String urlStr,
+                String method,
+                JSObject reqHeaders,
+                String body,
+                int connectTimeout,
+                int readTimeout,
+                ProxySpec proxySpec)
+                throws IOException {
+              URL url = new URL(urlStr);
+              HttpURLConnection conn = (HttpURLConnection) url.openConnection(proxySpec.toJavaProxy());
+              try {
+                conn.setInstanceFollowRedirects(true);
+                conn.setUseCaches(false);
+                conn.setConnectTimeout(Math.max(1000, connectTimeout));
+                conn.setReadTimeout(Math.max(2000, readTimeout));
+                String upperMethod =
+                    (method == null || method.trim().isEmpty())
+                        ? "GET"
+                        : method.trim().toUpperCase(Locale.ROOT);
+                conn.setRequestMethod(upperMethod);
+
+                if (reqHeaders != null) {
+                  Iterator<String> keys = reqHeaders.keys();
+                  while (keys.hasNext()) {
+                    String k = keys.next();
+                    String v = reqHeaders.optString(k, "");
+                    if (k != null && !v.isEmpty()) {
+                      conn.setRequestProperty(k, v);
+                    }
+                  }
+                }
+
+                // Never call setDoOutput(true) on GET/HEAD (Java HttpURLConnection flips GET -> POST!)
+                if (body != null
+                    && !"GET".equals(upperMethod)
+                    && !"HEAD".equals(upperMethod)) {
+                  conn.setDoOutput(true);
+                  byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                  try (OutputStream os = conn.getOutputStream()) {
+                    os.write(bytes);
+                    os.flush();
+                  }
+                }
+
+                int status = conn.getResponseCode();
+                InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                if (is == null && status >= 400) {
+                  try {
+                    is = conn.getInputStream();
+                  } catch (IOException ignored) {
+                    is = null;
+                  }
+                }
+
+                String responseBody = "";
+                if (is != null) {
+                  try (InputStream stream = is;
+                      ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                    byte[] buf = new byte[8192];
+                    int total = 0;
+                    int n;
+                    while ((n = stream.read(buf)) != -1) {
+                      int allowed = Math.min(n, MAX_BODY_BYTES - total);
+                      if (allowed > 0) {
+                        baos.write(buf, 0, allowed);
+                        total += allowed;
+                      }
+                      if (total >= MAX_BODY_BYTES) break;
+                    }
+                    responseBody = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                  }
+                }
+
+                JSObject respHeaders = new JSObject();
+                Map<String, List<String>> rawMap = conn.getHeaderFields();
+                if (rawMap != null) {
+                  for (Map.Entry<String, List<String>> entry : rawMap.entrySet()) {
+                    String key = entry.getKey();
+                    List<String> values = entry.getValue();
+                    if (key == null || values == null || values.isEmpty()) continue;
+                    StringBuilder sb = new StringBuilder();
+                    for (String val : values) {
+                      if (val == null) continue;
+                      if (sb.length() > 0) sb.append(", ");
+                      sb.append(val);
+                    }
+                    respHeaders.put(key.toLowerCase(Locale.ROOT), sb.toString());
+                  }
+                }
+
+                return new HttpResponsePayload(status, respHeaders, responseBody);
+              } finally {
+                conn.disconnect();
+              }
+            }
+
+            @PluginMethod
+            public void request(PluginCall call) {
+              String urlStr = call.getString("url");
+              if (urlStr == null || urlStr.trim().isEmpty()) {
+                call.reject("Missing url parameter");
+                return;
+              }
+              String trimmedUrl = urlStr.trim();
+              String method = call.getString("method", "GET");
+              JSObject reqHeaders = call.getObject("headers");
+              String body = call.getString("body");
+              Integer ctObj = call.getInt("connectTimeout", 10000);
+              Integer rtObj = call.getInt("readTimeout", 90000);
+              int connectTimeout = ctObj != null ? ctObj : 10000;
+              int readTimeout = rtObj != null ? rtObj : 90000;
+
+              String proxyMode = call.getString("proxyMode", "auto");
+              String customHost = call.getString("proxyHost", "127.0.0.1");
+              Integer customPortObj = call.getInt("proxyPort", 3066);
+              int customPort = customPortObj != null ? customPortObj : 3066;
+              String customType = call.getString("proxyType", "http");
+
+              executor.execute(
+                  () -> {
+                    try {
+                      URL parsed = new URL(trimmedUrl);
+                      String host = parsed.getHost() == null ? "" : parsed.getHost();
+                      List<ProxySpec> candidates = new ArrayList<>();
+                      List<String> seen = new ArrayList<>();
+
+                      if ("direct".equalsIgnoreCase(proxyMode)) {
+                        addUniqueCandidate(candidates, seen, DIRECT_SPEC);
+                      } else if ("custom".equalsIgnoreCase(proxyMode)) {
+                        String pHost =
+                            (customHost != null && !customHost.trim().isEmpty())
+                                ? customHost.trim()
+                                : "127.0.0.1";
+                        String pProto =
+                            "socks".equalsIgnoreCase(customType) ? "socks" : "http";
+                        addUniqueCandidate(
+                            candidates,
+                            seen,
+                            new ProxySpec(
+                                pHost,
+                                customPort,
+                                pProto,
+                                "自定义代理 (" + pProto.toUpperCase(Locale.ROOT) + " " + pHost + ":" + customPort + ")",
+                                "proxy-custom-" + pProto + "-" + customPort));
+                        addUniqueCandidate(candidates, seen, DIRECT_SPEC);
+                      } else {
+                        ProxySpec cached = hostProxyCache.get(host);
+                        if (cached != null) {
+                          if (cached.isDirect() || isPortOpen(cached.host, cached.port, 200)) {
+                            addUniqueCandidate(candidates, seen, cached);
+                          } else {
+                            hostProxyCache.remove(host);
+                          }
+                        }
+
+                        List<ProxySpec> openProxies = new ArrayList<>();
+                        ProxySpec sysProxy = getSystemProxySpec();
+                        if (sysProxy != null && isPortOpen(sysProxy.host, sysProxy.port, 200)) {
+                          openProxies.add(sysProxy);
+                        }
+                        for (ProxySpec preset : LOCAL_PROXY_PRESETS) {
+                          if (isPortOpen(preset.host, preset.port, 200)) {
+                            openProxies.add(preset);
+                          }
+                        }
+
+                        if (preferProxyFirstForHost(host)) {
+                          for (ProxySpec p : openProxies) {
+                            addUniqueCandidate(candidates, seen, p);
+                          }
+                          addUniqueCandidate(candidates, seen, DIRECT_SPEC);
+                        } else {
+                          addUniqueCandidate(candidates, seen, DIRECT_SPEC);
+                          for (ProxySpec p : openProxies) {
+                            addUniqueCandidate(candidates, seen, p);
+                          }
+                        }
+                      }
+
+                      IOException lastErr = null;
+                      int multiCandidate = candidates.size() > 1 ? 1 : 0;
+                      for (int i = 0; i < candidates.size(); i++) {
+                        ProxySpec spec = candidates.get(i);
+                        int effectiveConnectTimeout =
+                            multiCandidate == 1 && !spec.isDirect()
+                                ? Math.min(connectTimeout, 6000)
+                                : (multiCandidate == 1 ? Math.min(connectTimeout, 5000) : connectTimeout);
+                        try {
+                          HttpResponsePayload payload =
+                              executeHttp(
+                                  trimmedUrl,
+                                  method,
+                                  reqHeaders,
+                                  body,
+                                  effectiveConnectTimeout,
+                                  readTimeout,
+                                  spec);
+                          if ("auto".equalsIgnoreCase(proxyMode)) {
+                            hostProxyCache.put(host, spec);
+                          }
+                          JSObject res = new JSObject();
+                          res.put("status", payload.status);
+                          res.put("headers", payload.headers);
+                          res.put("body", payload.body);
+                          res.put("transport", spec.transportId);
+                          call.resolve(res);
+                          return;
+                        } catch (IOException err) {
+                          lastErr = err;
+                          ProxySpec cached = hostProxyCache.get(host);
+                          if (cached != null && cached.key().equals(spec.key())) {
+                            hostProxyCache.remove(host);
+                          }
+                        }
+                      }
+
+                      String errDetail =
+                          lastErr != null
+                              ? (lastErr.getClass().getSimpleName() + ": " + lastErr.getMessage())
+                              : "All transport channels failed";
+                      call.reject(errDetail);
+                    } catch (Exception e) {
+                      call.reject(e.getClass().getSimpleName() + ": " + e.getMessage(), e);
+                    }
+                  });
+            }
+
+            @PluginMethod
+            public void diagnose(PluginCall call) {
+              String urlStr = call.getString("url");
+              if (urlStr == null || urlStr.trim().isEmpty()) {
+                call.reject("Missing url parameter");
+                return;
+              }
+              String trimmedUrl = urlStr.trim();
+              JSObject reqHeaders = call.getObject("headers");
+              String proxyMode = call.getString("proxyMode", "auto");
+              String customHost = call.getString("proxyHost", "127.0.0.1");
+              Integer customPortObj = call.getInt("proxyPort", 3066);
+              int customPort = customPortObj != null ? customPortObj : 3066;
+              String customType = call.getString("proxyType", "http");
+
+              executor.execute(
+                  () -> {
+                    try {
+                      URL parsed = new URL(trimmedUrl);
+                      String host = parsed.getHost() == null ? "" : parsed.getHost();
+                      List<ProxySpec> probes = new ArrayList<>();
+                      List<String> seen = new ArrayList<>();
+
+                      addUniqueCandidate(probes, seen, DIRECT_SPEC);
+                      if ("custom".equalsIgnoreCase(proxyMode)) {
+                        String pHost =
+                            (customHost != null && !customHost.trim().isEmpty())
+                                ? customHost.trim()
+                                : "127.0.0.1";
+                        String pProto =
+                            "socks".equalsIgnoreCase(customType) ? "socks" : "http";
+                        addUniqueCandidate(
+                            probes,
+                            seen,
+                            new ProxySpec(
+                                pHost,
+                                customPort,
+                                pProto,
+                                "自定义代理 (" + pProto.toUpperCase(Locale.ROOT) + " " + pHost + ":" + customPort + ")",
+                                "proxy-custom-" + pProto + "-" + customPort));
+                      }
+                      ProxySpec sysProxy = getSystemProxySpec();
+                      if (sysProxy != null) {
+                        addUniqueCandidate(probes, seen, sysProxy);
+                      }
+                      for (ProxySpec preset : LOCAL_PROXY_PRESETS) {
+                        addUniqueCandidate(probes, seen, preset);
+                      }
+
+                      JSArray steps = new JSArray();
+                      boolean anyGeoBlocked = false;
+                      JSObject recommendedProxy = null;
+                      ProxySpec firstWinner = null;
+
+                      for (ProxySpec spec : probes) {
+                        long t0 = System.currentTimeMillis();
+                        JSObject step = new JSObject();
+                        step.put("channel", spec.label);
+
+                        if (!spec.isDirect()) {
+                          boolean open = isPortOpen(spec.host, spec.port, 200);
+                          step.put("portOpen", open);
+                          if (!open) {
+                            step.put("ok", false);
+                            step.put("elapsedMs", (int) Math.max(0, System.currentTimeMillis() - t0));
+                            step.put("detail", "本机端口未监听");
+                            steps.put(step);
+                            continue;
+                          }
+                        }
+
+                        try {
+                          HttpResponsePayload payload =
+                              executeHttp(trimmedUrl, "GET", reqHeaders, null, 5000, 8000, spec);
+                          int elapsedMs = (int) Math.max(0, System.currentTimeMillis() - t0);
+                          String lowerBody =
+                              payload.body == null ? "" : payload.body.toLowerCase(Locale.ROOT);
+                          boolean geoBlocked =
+                              lowerBody.contains("user location is not supported")
+                                  || lowerBody.contains("location is not supported");
+                          if (geoBlocked) anyGeoBlocked = true;
+
+                          boolean statusReachable =
+                              (payload.status >= 200 && payload.status < 300)
+                                  || payload.status == 401
+                                  || payload.status == 403;
+                          boolean stepOk = !geoBlocked && statusReachable;
+
+                          step.put("ok", stepOk);
+                          step.put("status", payload.status);
+                          step.put("elapsedMs", elapsedMs);
+                          if (geoBlocked) {
+                            step.put("geoBlocked", true);
+                            step.put(
+                                "detail",
+                                "HTTP " + payload.status + " · 触发 Google 地区限制 (请换美/日/新节点)");
+                          } else if (stepOk) {
+                            step.put("detail", "HTTP " + payload.status + " · 连通正常");
+                            if (firstWinner == null) {
+                              firstWinner = spec;
+                            }
+                            if (recommendedProxy == null && !spec.isDirect()) {
+                              recommendedProxy = new JSObject();
+                              recommendedProxy.put("host", spec.host);
+                              recommendedProxy.put("port", spec.port);
+                              recommendedProxy.put("protocol", spec.protocol);
+                              recommendedProxy.put("label", spec.label);
+                            }
+                          } else {
+                            step.put("detail", "HTTP " + payload.status + " 响应异常");
+                          }
+                        } catch (IOException err) {
+                          int elapsedMs = (int) Math.max(0, System.currentTimeMillis() - t0);
+                          step.put("ok", false);
+                          step.put("elapsedMs", elapsedMs);
+                          step.put(
+                              "detail",
+                              "连接失败: " + err.getClass().getSimpleName() + " (" + err.getMessage() + ")");
+                        }
+                        steps.put(step);
+                      }
+
+                      if (firstWinner != null) {
+                        hostProxyCache.put(host, firstWinner);
+                      }
+
+                      JSObject result = new JSObject();
+                      result.put("steps", steps);
+                      result.put("geoBlocked", anyGeoBlocked);
+                      if (recommendedProxy != null) {
+                        result.put("recommendedProxy", recommendedProxy);
+                      }
+                      call.resolve(result);
+                    } catch (Exception e) {
+                      call.reject(e.getClass().getSimpleName() + ": " + e.getMessage(), e);
+                    }
+                  });
+            }
+          }
+          EOF
+
+          # Patch MainActivity.java: register NumaHttpPlugin before super.onCreate and keep back-to-background behavior
           cat <<'EOF' > android/app/src/main/java/com/numa/mentalmath/MainActivity.java
           package com.numa.mentalmath;
 
@@ -122,6 +667,7 @@ jobs:
           public class MainActivity extends BridgeActivity {
             @Override
             public void onCreate(Bundle savedInstanceState) {
+              registerPlugin(NumaHttpPlugin.class);
               super.onCreate(savedInstanceState);
               getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override
@@ -192,8 +738,13 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk "$APK_NAME"
           rm -f android/app/numa-release.jks
 
-          # Verify APK certificate is our permanent release cert (not Android Debug)
-          keytool -printcert -jarfile "$APK_NAME" | head -n 15
+          # Verify APK v2/v3 signing certificate is our permanent release cert (not Android Debug)
+          APKSIGNER_BIN=$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER_BIN" ] && [ -x "$APKSIGNER_BIN" ]; then
+            "$APKSIGNER_BIN" verify --print-certs "$APK_NAME" | head -n 20
+          else
+            python3 -c 'import sys; data = open(sys.argv[1], "rb").read(); idx = data.find(b"APK Sig Block 42"); print("APK Sig Block 42:", "FOUND" if idx != -1 else "MISSING"); sys.exit(0 if idx != -1 else 1)' "$APK_NAME"
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6

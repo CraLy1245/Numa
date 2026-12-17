@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
 import type {
   AppSettings,
+  CoachMessage,
   LevelId,
   NumaState,
   ProviderConfig,
@@ -34,16 +35,21 @@ import {
   buildReviewQuestions,
   computeDiagnosisEligibility,
   computePlacementRecommendation,
+  computeTagStats,
   computeTodayProgress,
   extractReviewQueue,
+  flattenAttempts,
 } from './engine/analytics';
 import {
   getProviderMeta,
+  requestAICoachReply,
   requestAIDiagnosis,
+  requestAITechniqueLesson,
+  setActiveNetworkProxy,
   testAIConnection,
   type ConnectionTestResult,
 } from './engine/aiService';
-import { getLevelInfo } from './engine/tagCatalog';
+import { getLevelInfo, TAG_CATALOG } from './engine/tagCatalog';
 import { BottomNav } from './components/BottomNav';
 import { DrillSession, type ActiveDrillConfig } from './components/DrillSession';
 import { TrainView } from './components/TrainView';
@@ -56,6 +62,15 @@ export default function App() {
   const hadLocalAtBootRef = useRef(hasLocalStorageState());
   const [storageReady, setStorageReady] = useState(() => hadLocalAtBootRef.current);
   const [activeTab, setActiveTab] = useState<TabId>('train');
+  const [planSubTab, setPlanSubTab] = useState<'diagnosis' | 'coach'>('diagnosis');
+  const [coachSelectedTag, setCoachSelectedTag] =
+    useState<TagId>('sub_100_borrow');
+  const [coachLoading, setCoachLoading] = useState(false);
+  const [coachReplying, setCoachReplying] = useState(false);
+  const [coachError, setCoachError] = useState<string | null>(null);
+  const coachInFlightRef = useRef(false);
+  const coachReplyInFlightRef = useRef(false);
+
   const [activeDrill, setActiveDrill] = useState<ActiveDrillConfig | null>(() => {
     if (
       typeof window !== 'undefined' &&
@@ -133,6 +148,11 @@ export default function App() {
     }
   }, [state.settings.theme]);
 
+  // Sync network proxy settings immediately into native transport layer
+  useEffect(() => {
+    setActiveNetworkProxy(state.settings.networkProxy);
+  }, [state.settings.networkProxy]);
+
   // Persist to localStorage & IndexedDB once cold-start recovery check finishes
   useEffect(() => {
     if (storageReady) {
@@ -155,7 +175,28 @@ export default function App() {
     [state.sessions, state.resolvedReviewMap]
   );
 
+  const tagStats = useMemo(
+    () => computeTagStats(flattenAttempts(state.sessions)),
+    [state.sessions]
+  );
+
+  const weaknessWeights = useMemo(() => {
+    if (tagStats.length === 0) return undefined;
+    const weights: Partial<Record<TagId, number>> = {};
+    for (const stat of tagStats) {
+      const score = Math.max(
+        0.1,
+        1.05 - stat.recentAccuracy + stat.hesitationRate * 0.45
+      );
+      weights[stat.tag] = score;
+    }
+    return weights;
+  }, [tagStats]);
+
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    if (patch.networkProxy) {
+      setActiveNetworkProxy(patch.networkProxy);
+    }
     setState((prev) => ({
       ...prev,
       settings: { ...prev.settings, ...patch },
@@ -187,24 +228,27 @@ export default function App() {
         stageName: `${info.id} · ${info.title}`,
         questions: generateLevelSession(
           level,
-          state.settings.defaultQuestionCount
+          state.settings.defaultQuestionCount,
+          undefined,
+          weaknessWeights
         ),
       });
     },
-    [state.settings.defaultQuestionCount]
+    [state.settings.defaultQuestionCount, weaknessWeights]
   );
 
   const handleStartWeakTagsDrill = useCallback(
-    (tags: TagId[]) => {
+    (tags: TagId[], customCount?: number) => {
       if (tags.length === 0) return;
       const weights = tags.map((tag) => ({ tag, weight: 1 / tags.length }));
+      const count = customCount ?? state.settings.defaultQuestionCount;
       setActiveDrill({
         mode: 'mistakes',
-        stageName: '薄弱题型定向强化',
-        questions: generateWeightedSession(
-          weights,
-          state.settings.defaultQuestionCount
-        ),
+        stageName:
+          tags.length === 1
+            ? `${TAG_CATALOG[tags[0]]?.label ?? tags[0]} · 专项特训`
+            : '薄弱题型定向强化',
+        questions: generateWeightedSession(weights, count),
       });
     },
     [state.settings.defaultQuestionCount]
@@ -447,6 +491,98 @@ export default function App() {
     }
   }, []);
 
+  const handleOpenCoachForTag = useCallback((tag: TagId) => {
+    saveActiveDrillDraft(null);
+    setActiveDrill(null);
+    setCoachSelectedTag(tag);
+    setCoachError(null);
+    setPlanSubTab('coach');
+    setActiveTab('plan');
+  }, []);
+
+  const handleGenerateLesson = useCallback(
+    async (tag: TagId, customQuestion?: string) => {
+      if (coachInFlightRef.current) return;
+      coachInFlightRef.current = true;
+      setCoachLoading(true);
+      setCoachError(null);
+      const snap = stateRef.current;
+      try {
+        const lesson = await requestAITechniqueLesson(
+          snap.aiConfig,
+          tag,
+          snap.sessions,
+          snap.currentPlan,
+          customQuestion
+        );
+        setState((prev) => ({
+          ...prev,
+          lessons: [lesson, ...(prev.lessons ?? [])].slice(0, 15),
+        }));
+      } catch (err) {
+        setCoachError(
+          err instanceof Error ? err.message : '生成 AI 技巧课程失败，请重试'
+        );
+      } finally {
+        coachInFlightRef.current = false;
+        setCoachLoading(false);
+      }
+    },
+    []
+  );
+
+  const handleCoachFollowUp = useCallback(
+    async (lessonId: string, question: string) => {
+      const trimmed = question.trim();
+      if (!trimmed || coachReplyInFlightRef.current) return;
+      const snap = stateRef.current;
+      const target = (snap.lessons ?? []).find((l) => l.id === lessonId);
+      if (!target) return;
+
+      coachReplyInFlightRef.current = true;
+      setCoachReplying(true);
+      setCoachError(null);
+
+      const userMsg: CoachMessage = {
+        id: `msg_${Date.now().toString(36)}_u`,
+        role: 'user',
+        content: trimmed,
+        createdAt: Date.now(),
+      };
+
+      try {
+        const replyText = await requestAICoachReply(
+          snap.aiConfig,
+          target,
+          target.chat ?? [],
+          trimmed
+        );
+        const assistantMsg: CoachMessage = {
+          id: `msg_${Date.now().toString(36)}_a`,
+          role: 'assistant',
+          content: replyText,
+          createdAt: Date.now(),
+        };
+        setState((prev) => ({
+          ...prev,
+          lessons: (prev.lessons ?? []).map((item) =>
+            item.id === lessonId
+              ? { ...item, chat: [...(item.chat ?? []), userMsg, assistantMsg] }
+              : item
+          ),
+        }));
+      } catch (err) {
+        setCoachError(
+          err instanceof Error ? err.message : '教练追问响应失败，请重试'
+        );
+      } finally {
+        coachReplyInFlightRef.current = false;
+        setCoachReplying(false);
+      }
+    },
+    []
+  );
+
   const handleExportBackup = useCallback(
     (includeKeys: boolean) => {
       const payload = createBackupPayload(state, includeKeys);
@@ -474,10 +610,12 @@ export default function App() {
     saveActiveDrillDraft(null);
     setDiagnosisError(null);
     setDiagnosisNotice(null);
+    setCoachError(null);
     setState((prev) => ({
       ...prev,
       sessions: [],
       diagnoses: [],
+      lessons: [],
       currentPlan: DEFAULT_PLAN,
       placementCompleted: false,
       estimatedLevel: 'L1',
@@ -490,6 +628,7 @@ export default function App() {
     setActiveDrill(null);
     setDiagnosisError(null);
     setDiagnosisNotice(null);
+    setCoachError(null);
     setState(createInitialState());
   }, []);
 
@@ -524,8 +663,10 @@ export default function App() {
             onGoToPlanDiagnosis={() => {
               saveActiveDrillDraft(null);
               setActiveDrill(null);
+              setPlanSubTab('diagnosis');
               setActiveTab('plan');
             }}
+            onOpenCoachForTag={handleOpenCoachForTag}
           />
         ) : (
           <>
@@ -551,7 +692,10 @@ export default function App() {
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => setActiveTab('plan')}
+                          onClick={() => {
+                            setPlanSubTab('diagnosis');
+                            setActiveTab('plan');
+                          }}
                           className="px-2 py-1 rounded-md bg-[#F4F4F5] dark:bg-[#1C1C20] font-medium text-[#2563EB] dark:text-[#60A5FA]"
                         >
                           查看
@@ -610,6 +754,19 @@ export default function App() {
                   diagnosisError={diagnosisError}
                   diagnosisNotice={diagnosisNotice}
                   verifyingModel={verifyingModel}
+                  activeSubTab={planSubTab}
+                  onChangeSubTab={setPlanSubTab}
+                  coachSelectedTag={coachSelectedTag}
+                  onSelectCoachTag={setCoachSelectedTag}
+                  lessons={state.lessons ?? []}
+                  coachLoading={coachLoading}
+                  coachReplying={coachReplying}
+                  coachError={coachError}
+                  onGenerateLesson={handleGenerateLesson}
+                  onSendCoachFollowUp={handleCoachFollowUp}
+                  onStartTagDrill={(tag, count) =>
+                    handleStartWeakTagsDrill([tag], count)
+                  }
                   onStartPlacement={handleStartPlacement}
                   onStartPlanDrill={handleStartPlanDrill}
                   onRunDiagnosis={handleRunDiagnosis}
@@ -632,6 +789,7 @@ export default function App() {
                   onStartPlacement={handleStartPlacement}
                   onStartReviewDrill={handleStartReviewDrill}
                   onStartWeakTagsDrill={handleStartWeakTagsDrill}
+                  onOpenCoachForTag={handleOpenCoachForTag}
                   onLoadDemoData={handleLoadDemoData}
                 />
               )}

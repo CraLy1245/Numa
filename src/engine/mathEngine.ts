@@ -470,38 +470,127 @@ export function normalizeWeights(weights: TagWeight[]): TagWeight[] {
   return normalized;
 }
 
-function sampleWeightedTag(weights: TagWeight[], rng: Rng): TagId {
-  const r = rng();
-  let acc = 0;
-  for (const item of weights) {
-    acc += item.weight;
-    if (r <= acc) return item.tag;
+export function canonicalExpressionKey(expr: string): string {
+  const trimmed = expr.trim();
+  const match = trimmed.match(/^([\d.]+)\s*([+×])\s*([\d.]+)$/);
+  if (!match) return trimmed;
+  const [, left, op, right] = match;
+  const nLeft = Number(left);
+  const nRight = Number(right);
+  if (!Number.isFinite(nLeft) || !Number.isFinite(nRight)) return trimmed;
+  return nLeft <= nRight
+    ? `${left} ${op} ${right}`
+    : `${right} ${op} ${left}`;
+}
+
+function allocateStratifiedCounts(
+  weights: TagWeight[],
+  count: number,
+  rng: Rng
+): { tag: TagId; remaining: number }[] {
+  if (count <= 0 || weights.length === 0) return [];
+  const items = weights.map((w) => {
+    const exact = w.weight * count;
+    const floor = Math.floor(exact);
+    return {
+      tag: w.tag,
+      remaining: floor,
+      frac: exact - floor,
+      tie: rng(),
+    };
+  });
+
+  let assigned = items.reduce((sum, item) => sum + item.remaining, 0);
+  const byRemainder = [...items].sort((a, b) => {
+    if (Math.abs(b.frac - a.frac) > 1e-6) return b.frac - a.frac;
+    return a.tie - b.tie;
+  });
+
+  let idx = 0;
+  while (assigned < count && byRemainder.length > 0) {
+    byRemainder[idx % byRemainder.length].remaining += 1;
+    assigned += 1;
+    idx += 1;
   }
-  return weights[weights.length - 1].tag;
+
+  return items
+    .filter((i) => i.remaining > 0)
+    .map(({ tag, remaining }) => ({ tag, remaining }));
+}
+
+function buildAntiClumpTagSequence(
+  weights: TagWeight[],
+  count: number,
+  rng: Rng
+): TagId[] {
+  const buckets = allocateStratifiedCounts(weights, count, rng);
+  const sequence: TagId[] = [];
+  let prevTag: TagId | null = null;
+
+  for (let i = 0; i < count; i += 1) {
+    const available = buckets.filter((b) => b.remaining > 0);
+    if (available.length === 0) break;
+    const nonRepeating = available.filter((b) => b.tag !== prevTag);
+    const pool = nonRepeating.length > 0 ? nonRepeating : available;
+    const slotsLeft = count - i;
+    const mustPick = pool.find((b) => b.remaining > Math.floor(slotsLeft / 2));
+    let chosen: { tag: TagId; remaining: number };
+    if (mustPick) {
+      chosen = mustPick;
+    } else {
+      const totalRemaining = pool.reduce((sum, b) => sum + b.remaining, 0);
+      let r = rng() * totalRemaining;
+      chosen = pool[pool.length - 1];
+      for (const candidate of pool) {
+        r -= candidate.remaining;
+        if (r <= 0) {
+          chosen = candidate;
+          break;
+        }
+      }
+    }
+    chosen.remaining -= 1;
+    prevTag = chosen.tag;
+    sequence.push(chosen.tag);
+  }
+
+  return sequence;
 }
 
 /**
- * Generate a question list strictly following AI-issued TagWeights.
- * Guarantees no identical consecutive expression.
+ * Generate a question list strictly following AI-issued TagWeights using
+ * Hamilton stratified allocation, anti-clumping interleaving, and sliding-window
+ * commutative deduplication.
  */
 export function generateWeightedSession(
   weights: TagWeight[],
   count: number,
   rng: Rng = Math.random
 ): Question[] {
+  if (count <= 0) return [];
   const normalized = normalizeWeights(weights);
+  const tagSequence = buildAntiClumpTagSequence(normalized, count, rng);
   const questions: Question[] = [];
+  const recentCanonicalKeys: string[] = [];
   let prevExpr = '';
 
-  for (let i = 0; i < count; i += 1) {
-    const tag = sampleWeightedTag(normalized, rng);
+  for (const tag of tagSequence) {
     let q = generateQuestionByTag(tag, rng);
+    let canon = canonicalExpressionKey(q.expression);
     let guard = 0;
-    while (q.expression === prevExpr && guard < 8) {
+    while (
+      (q.expression === prevExpr || recentCanonicalKeys.includes(canon)) &&
+      guard < 12
+    ) {
       q = generateQuestionByTag(tag, rng);
+      canon = canonicalExpressionKey(q.expression);
       guard += 1;
     }
     prevExpr = q.expression;
+    recentCanonicalKeys.push(canon);
+    if (recentCanonicalKeys.length > 6) {
+      recentCanonicalKeys.shift();
+    }
     questions.push(q);
   }
   return questions;
@@ -509,15 +598,34 @@ export function generateWeightedSession(
 
 /**
  * Generate a focused session for a specific Level (L1-L6).
+ * When weaknessWeights are provided, gently tilts distribution toward weaker tags
+ * while guaranteeing all level tags continue appearing.
  */
 export function generateLevelSession(
   level: LevelId,
   count: number,
-  rng: Rng = Math.random
+  rng: Rng = Math.random,
+  weaknessWeights?: Partial<Record<TagId, number>>
 ): Question[] {
   const info = getLevelInfo(level);
-  const equalWeight = 1 / info.tags.length;
-  const weights: TagWeight[] = info.tags.map((tag) => ({ tag, weight: equalWeight }));
+  if (!weaknessWeights) {
+    const equalWeight = 1 / info.tags.length;
+    const weights: TagWeight[] = info.tags.map((tag) => ({
+      tag,
+      weight: equalWeight,
+    }));
+    return generateWeightedSession(weights, count, rng);
+  }
+
+  const maxWeak = info.tags.reduce(
+    (max, t) => Math.max(max, weaknessWeights[t] ?? 0),
+    0
+  );
+  const weights: TagWeight[] = info.tags.map((tag) => {
+    const raw = weaknessWeights[tag] ?? 0;
+    const norm = maxWeak > 0 ? raw / maxWeak : 0;
+    return { tag, weight: 0.6 + norm * 1.4 };
+  });
   return generateWeightedSession(weights, count, rng);
 }
 

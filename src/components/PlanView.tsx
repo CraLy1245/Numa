@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Compass,
+  GraduationCap,
   Loader2,
   Play,
   PlugZap,
@@ -18,7 +19,9 @@ import type {
   AIConfig,
   AIDiagnosisResult,
   AIStagePlan,
+  AITechniqueLesson,
   SessionRecord,
+  TagId,
   ThinkingMode,
 } from '../types/numa';
 import {
@@ -33,6 +36,7 @@ import {
   type ConnectionTestResult,
 } from '../engine/aiService';
 import { TAG_CATALOG } from '../engine/tagCatalog';
+import { CoachPanel } from './CoachPanel';
 
 interface PlanViewProps {
   currentPlan: AIStagePlan;
@@ -44,6 +48,17 @@ interface PlanViewProps {
   diagnosisError: string | null;
   diagnosisNotice: string | null;
   verifyingModel: boolean;
+  activeSubTab: 'diagnosis' | 'coach';
+  onChangeSubTab: (tab: 'diagnosis' | 'coach') => void;
+  coachSelectedTag: TagId;
+  onSelectCoachTag: (tag: TagId) => void;
+  lessons: AITechniqueLesson[];
+  coachLoading: boolean;
+  coachReplying: boolean;
+  coachError: string | null;
+  onGenerateLesson: (tag: TagId, customQuestion?: string) => void;
+  onSendCoachFollowUp: (lessonId: string, question: string) => Promise<void>;
+  onStartTagDrill: (tag: TagId, count: number) => void;
   onStartPlacement: () => void;
   onStartPlanDrill: () => void;
   onRunDiagnosis: (overwriteLatest?: boolean) => void;
@@ -63,6 +78,17 @@ export function PlanView({
   diagnosisError,
   diagnosisNotice,
   verifyingModel,
+  activeSubTab,
+  onChangeSubTab,
+  coachSelectedTag,
+  onSelectCoachTag,
+  lessons,
+  coachLoading,
+  coachReplying,
+  coachError,
+  onGenerateLesson,
+  onSendCoachFollowUp,
+  onStartTagDrill,
   onStartPlacement,
   onStartPlanDrill,
   onRunDiagnosis,
@@ -140,15 +166,53 @@ export function PlanView({
     <div className="px-5 pt-safe pb-28 space-y-5 numa-view-in">
       <header>
         <h1 className="text-xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
-          训练计划
+          训练计划与教练
         </h1>
         <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-          本地权重抽题 · AI 诊断自适应进阶
+          本地权重抽题 · AI 深度诊断 · 速算技巧课堂
         </p>
       </header>
 
-      {/* Card 1: Current Stage Plan (with integrated goal-met strip) */}
-      <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] overflow-hidden">
+      {/* Segmented Mode Switcher: 阶段诊断 | AI 技巧课堂 */}
+      <div
+        className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F4F4F5] dark:bg-[#141417]"
+        role="tablist"
+        aria-label="训练计划与 AI 技巧课堂切换"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'diagnosis'}
+          onClick={() => onChangeSubTab('diagnosis')}
+          className={`h-9 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-[background-color,color] duration-150 ${
+            activeSubTab === 'diagnosis'
+              ? 'bg-white dark:bg-[#27272A] text-[#09090B] dark:text-[#FAFAFA]'
+              : 'text-[#71717A] dark:text-[#A1A1AA]'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>阶段诊断</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'coach'}
+          onClick={() => onChangeSubTab('coach')}
+          className={`h-9 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-[background-color,color] duration-150 ${
+            activeSubTab === 'coach'
+              ? 'bg-white dark:bg-[#27272A] text-[#09090B] dark:text-[#FAFAFA]'
+              : 'text-[#71717A] dark:text-[#A1A1AA]'
+          }`}
+        >
+          <GraduationCap className="w-3.5 h-3.5" />
+          <span>AI 技巧课堂</span>
+        </button>
+      </div>
+
+      {activeSubTab === 'diagnosis' ? (
+        <>
+          {/* Card 1: Current Stage Plan (with integrated goal-met strip) */}
+          <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] overflow-hidden">
         {todayProgress.isStageGoalMet && (
           <div className="px-5 py-3 border-b border-emerald-500/25 bg-emerald-50/70 dark:bg-emerald-950/30 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -504,6 +568,32 @@ export function PlanView({
                 {latestDiagnosis.diagnosis_summary}
               </p>
 
+              {(latestDiagnosis.habit_analysis ||
+                latestDiagnosis.multi_session_review) && (
+                <div className="space-y-2.5 pt-2">
+                  {latestDiagnosis.habit_analysis && (
+                    <div className="rounded-xl bg-[#FAFAFA] dark:bg-[#141417] border border-[#EAEAEA] dark:border-[#27272A] p-3 space-y-1">
+                      <div className="text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
+                        输入习惯深度归因
+                      </div>
+                      <p className="text-xs leading-relaxed text-[#3F3F46] dark:text-[#D4D4D8]">
+                        {latestDiagnosis.habit_analysis}
+                      </p>
+                    </div>
+                  )}
+                  {latestDiagnosis.multi_session_review && (
+                    <div className="rounded-xl bg-[#FAFAFA] dark:bg-[#141417] border border-[#EAEAEA] dark:border-[#27272A] p-3 space-y-1">
+                      <div className="text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                        跨轮次复盘结论
+                      </div>
+                      <p className="text-xs leading-relaxed text-[#3F3F46] dark:text-[#D4D4D8]">
+                        {latestDiagnosis.multi_session_review}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="pt-3 border-t border-[#EAEAEA] dark:border-[#27272A] space-y-2">
                 <h3 className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">
                   针对性速算口诀与技巧
@@ -622,6 +712,16 @@ export function PlanView({
                               <p className="text-xs text-[#52525B] dark:text-[#D4D4D8] leading-relaxed">
                                 {d.diagnosis_summary}
                               </p>
+                              {d.habit_analysis && (
+                                <p className="text-xs text-[#2563EB] dark:text-[#60A5FA] leading-relaxed">
+                                  习惯归因：{d.habit_analysis}
+                                </p>
+                              )}
+                              {d.multi_session_review && (
+                                <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
+                                  多轮复盘：{d.multi_session_review}
+                                </p>
+                              )}
                               <ol className="space-y-1.5">
                                 {d.tips.map((tip, tipIdx) => (
                                   <li
@@ -647,6 +747,23 @@ export function PlanView({
           </div>
         )}
       </section>
+        </>
+      ) : (
+        <CoachPanel
+          selectedTag={coachSelectedTag}
+          onSelectTag={onSelectCoachTag}
+          sessions={sessions}
+          lessons={lessons}
+          aiConfig={aiConfig}
+          loading={coachLoading}
+          replying={coachReplying}
+          error={coachError}
+          onGenerateLesson={onGenerateLesson}
+          onSendFollowUp={onSendCoachFollowUp}
+          onStartTagDrill={onStartTagDrill}
+          onOpenSettings={onOpenSettings}
+        />
+      )}
     </div>
   );
 }

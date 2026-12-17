@@ -1,9 +1,12 @@
 import type {
   ActiveDrillDraft,
   AIStagePlan,
+  AITechniqueLesson,
   AttemptRecord,
   FetchedModelInfo,
+  InputStep,
   LevelId,
+  NetworkProxySettings,
   NumaBackupPayload,
   NumaState,
   ProviderPresetId,
@@ -14,6 +17,7 @@ import type {
   ThinkingMode,
 } from '../types/numa';
 import { createDefaultAIConfig, PROVIDER_PRESETS } from './aiService';
+import { classifyErrorPattern } from './analytics';
 import { normalizeWeights } from './mathEngine';
 import { TAG_CATALOG } from './tagCatalog';
 
@@ -132,6 +136,76 @@ export const DEFAULT_PLAN: AIStagePlan = {
   ],
 };
 
+export const DEFAULT_NETWORK_PROXY: NetworkProxySettings = {
+  mode: 'auto',
+  host: '127.0.0.1',
+  port: 3066,
+  protocol: 'http',
+};
+
+export function sanitizeNetworkProxy(val: unknown): NetworkProxySettings {
+  if (!val || typeof val !== 'object') {
+    return { ...DEFAULT_NETWORK_PROXY };
+  }
+  const rec = val as Record<string, unknown>;
+  const mode =
+    rec.mode === 'auto' || rec.mode === 'direct' || rec.mode === 'custom'
+      ? rec.mode
+      : DEFAULT_NETWORK_PROXY.mode;
+  const host =
+    typeof rec.host === 'string' && rec.host.trim()
+      ? rec.host.trim()
+      : DEFAULT_NETWORK_PROXY.host;
+  const rawPort = Number(rec.port);
+  const port =
+    Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535
+      ? rawPort
+      : DEFAULT_NETWORK_PROXY.port;
+  const protocol = rec.protocol === 'socks' ? 'socks' : 'http';
+  return { mode, host, port, protocol };
+}
+
+export function sanitizeLessons(val: unknown): AITechniqueLesson[] {
+  if (!Array.isArray(val)) return [];
+  const clean: AITechniqueLesson[] = [];
+  for (const item of val) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<AITechniqueLesson>;
+    if (
+      typeof rec.id !== 'string' ||
+      typeof rec.title !== 'string' ||
+      typeof rec.core_method !== 'string'
+    ) {
+      continue;
+    }
+    clean.push({
+      id: rec.id,
+      tag: rec.tag ?? 'general',
+      title: rec.title,
+      createdAt:
+        typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt)
+          ? rec.createdAt
+          : Date.now(),
+      providerName: typeof rec.providerName === 'string' ? rec.providerName : '',
+      model: typeof rec.model === 'string' ? rec.model : '',
+      ...(typeof rec.resolvedModel === 'string' && rec.resolvedModel
+        ? { resolvedModel: rec.resolvedModel }
+        : {}),
+      ...(typeof rec.latencyMs === 'number' && Number.isFinite(rec.latencyMs)
+        ? { latencyMs: rec.latencyMs }
+        : {}),
+      core_method: rec.core_method,
+      why_it_happens:
+        typeof rec.why_it_happens === 'string' ? rec.why_it_happens : '',
+      walkthrough: Array.isArray(rec.walkthrough) ? rec.walkthrough : [],
+      micro_drills: Array.isArray(rec.micro_drills) ? rec.micro_drills : [],
+      chat: Array.isArray(rec.chat) ? rec.chat : [],
+    });
+    if (clean.length >= 15) break;
+  }
+  return clean;
+}
+
 export function createInitialState(): NumaState {
   return {
     settings: {
@@ -139,11 +213,13 @@ export function createInitialState(): NumaState {
       autoJudge: true,
       soundFeedback: true,
       defaultQuestionCount: 15,
+      networkProxy: { ...DEFAULT_NETWORK_PROXY },
     },
     aiConfig: createDefaultAIConfig(),
     sessions: [],
     currentPlan: DEFAULT_PLAN,
     diagnoses: [],
+    lessons: [],
     placementCompleted: false,
     estimatedLevel: 'L1',
     resolvedReviewMap: {},
@@ -186,6 +262,7 @@ export function normalizeLoadedState(raw: unknown): NumaState {
       settings: {
         ...initial.settings,
         ...(parsed.settings ?? {}),
+        networkProxy: sanitizeNetworkProxy(parsed.settings?.networkProxy),
       },
       aiConfig: {
         activeProvider:
@@ -204,6 +281,7 @@ export function normalizeLoadedState(raw: unknown): NumaState {
           }
         : DEFAULT_PLAN,
       diagnoses: Array.isArray(parsed.diagnoses) ? parsed.diagnoses : [],
+      lessons: sanitizeLessons(parsed.lessons),
       placementCompleted: Boolean(parsed.placementCompleted),
       estimatedLevel: parsed.estimatedLevel ?? 'L1',
       resolvedReviewMap:
@@ -437,6 +515,7 @@ export function createBackupPayload(
       sessions: state.sessions,
       currentPlan: state.currentPlan,
       diagnoses: state.diagnoses,
+      lessons: sanitizeLessons(state.lessons),
       placementCompleted: state.placementCompleted,
       estimatedLevel: state.estimatedLevel,
       resolvedReviewMap: state.resolvedReviewMap,
@@ -513,6 +592,9 @@ export function parseBackupPayload(
     settings: {
       ...currentState.settings,
       ...(d.settings ?? {}),
+      networkProxy: d.settings?.networkProxy
+        ? sanitizeNetworkProxy(d.settings.networkProxy)
+        : sanitizeNetworkProxy(currentState.settings.networkProxy),
     },
     aiConfig: nextAiConfig,
     sessions: Array.isArray(d.sessions) ? d.sessions : currentState.sessions,
@@ -525,6 +607,10 @@ export function parseBackupPayload(
     diagnoses: Array.isArray(d.diagnoses)
       ? d.diagnoses
       : currentState.diagnoses,
+    lessons:
+      d.lessons !== undefined
+        ? sanitizeLessons(d.lessons)
+        : sanitizeLessons(currentState.lessons),
     placementCompleted:
       typeof d.placementCompleted === 'boolean'
         ? d.placementCompleted
@@ -538,7 +624,8 @@ export function parseBackupPayload(
 }
 
 /**
- * Deterministic realistic sample sessions for users who want to preview Stats charts immediately.
+ * Deterministic realistic sample sessions with keystroke input paths for previewing
+ * multi-session habit retrospective, error causes, and Stats charts immediately.
  */
 export function buildSampleDemoData(): Pick<
   NumaState,
@@ -547,6 +634,61 @@ export function buildSampleDemoData(): Pick<
   const now = Date.now();
   const day = 86400 * 1000;
 
+  const makePathFromString = (
+    finalVal: string,
+    firstKeyMs: number,
+    totalMs: number,
+    isCorrect: boolean,
+    opts?: { selfCorrectFrom?: string }
+  ): {
+    steps: InputStep[];
+    backspaces: number;
+    selfCorrected: boolean;
+  } => {
+    const steps: InputStep[] = [];
+    let backspaces = 0;
+    let t = firstKeyMs;
+
+    if (opts?.selfCorrectFrom) {
+      const wrongPrefix = opts.selfCorrectFrom;
+      steps.push({
+        t,
+        kind: wrongPrefix === '.' ? 'decimal' : 'digit',
+        key: wrongPrefix[0] ?? '0',
+        value: wrongPrefix,
+      });
+      t += 320;
+      backspaces += 1;
+      steps.push({ t, kind: 'backspace', key: '⌫', value: '' });
+      t += 480;
+    }
+
+    const span = Math.max(200, totalMs - t);
+    const charStep = Math.round(span / Math.max(1, finalVal.length + 1));
+    let buf = '';
+    for (const ch of finalVal) {
+      buf += ch;
+      steps.push({
+        t: Math.min(totalMs, t),
+        kind: ch === '.' ? 'decimal' : 'digit',
+        key: ch,
+        value: buf,
+      });
+      t += charStep;
+    }
+    steps.push({
+      t: totalMs,
+      kind: 'submit',
+      key: '✓',
+      value: finalVal,
+    });
+    return {
+      steps,
+      backspaces,
+      selfCorrected: Boolean(opts?.selfCorrectFrom) && isCorrect,
+    };
+  };
+
   const makeAttempt = (
     sid: string,
     ts: number,
@@ -554,9 +696,20 @@ export function buildSampleDemoData(): Pick<
     userInput: string,
     correctAnswer: string,
     durationMs: number,
-    primaryTag: TagId
+    primaryTag: TagId,
+    opts?: { firstKeyMs?: number; selfCorrectFrom?: string }
   ): AttemptRecord => {
     const info = TAG_CATALOG[primaryTag];
+    const isCorrect = userInput === correctAnswer;
+    const firstKeyMs =
+      opts?.firstKeyMs ?? Math.max(420, Math.round(durationMs * 0.62));
+    const trace = makePathFromString(
+      userInput,
+      firstKeyMs,
+      durationMs,
+      isCorrect,
+      opts
+    );
     return {
       id: `${sid}_${Math.random().toString(36).slice(2, 7)}`,
       sessionId: sid,
@@ -564,11 +717,21 @@ export function buildSampleDemoData(): Pick<
       expression,
       userInput,
       correctAnswer,
-      isCorrect: userInput === correctAnswer,
+      isCorrect,
       durationMs,
       level: info.level,
       primaryTag,
       tags: [primaryTag, info.category, info.level],
+      inputPath: trace.steps,
+      firstKeyMs,
+      typingDurationMs: Math.max(0, durationMs - firstKeyMs),
+      backspaceCount: trace.backspaces,
+      clearCount: 0,
+      selfCorrected: trace.selfCorrected,
+      submitMode: isCorrect ? 'auto' : 'manual',
+      ...(isCorrect
+        ? {}
+        : { errorPattern: classifyErrorPattern(userInput, correctAnswer) }),
     };
   };
 
@@ -578,12 +741,16 @@ export function buildSampleDemoData(): Pick<
     makeAttempt(s1Id, s1Ts, '8 + 7', '15', '15', 1450, 'add_20_carry'),
     makeAttempt(s1Id, s1Ts, '15 - 8', '7', '7', 2300, 'sub_20_borrow'),
     makeAttempt(s1Id, s1Ts, '47 + 28', '75', '75', 3100, 'add_100_carry'),
-    makeAttempt(s1Id, s1Ts, '73 - 28', '55', '45', 4650, 'sub_100_borrow'),
+    makeAttempt(s1Id, s1Ts, '73 - 28', '55', '45', 4650, 'sub_100_borrow', {
+      firstKeyMs: 2900,
+    }),
     makeAttempt(s1Id, s1Ts, '64 - 29', '35', '35', 4200, 'sub_100_borrow'),
     makeAttempt(s1Id, s1Ts, '7 × 8', '56', '56', 1600, 'mul_table'),
     makeAttempt(s1Id, s1Ts, '54 ÷ 6', '9', '9', 1850, 'div_table'),
     makeAttempt(s1Id, s1Ts, '3.6 + 2.7', '6.3', '6.3', 3400, 'dec_add_sub_1dp'),
-    makeAttempt(s1Id, s1Ts, '2.4 × 5', '1.2', '12', 4900, 'dec_mul_int'),
+    makeAttempt(s1Id, s1Ts, '2.4 × 5', '1.2', '12', 4900, 'dec_mul_int', {
+      firstKeyMs: 3100,
+    }),
     makeAttempt(s1Id, s1Ts, '3.6 ÷ 0.9', '4', '4', 3950, 'dec_div_exact'),
   ];
 
@@ -591,8 +758,13 @@ export function buildSampleDemoData(): Pick<
   const s2Ts = now - day * 2;
   const s2Records: AttemptRecord[] = [
     makeAttempt(s2Id, s2Ts, '82 - 37', '45', '45', 3600, 'sub_100_borrow'),
-    makeAttempt(s2Id, s2Ts, '61 - 28', '43', '33', 4400, 'sub_100_borrow'),
-    makeAttempt(s2Id, s2Ts, '53 - 19', '34', '34', 3200, 'sub_100_borrow'),
+    makeAttempt(s2Id, s2Ts, '61 - 28', '43', '33', 4400, 'sub_100_borrow', {
+      firstKeyMs: 2600,
+    }),
+    makeAttempt(s2Id, s2Ts, '53 - 19', '34', '34', 3200, 'sub_100_borrow', {
+      firstKeyMs: 1800,
+      selfCorrectFrom: '4',
+    }),
     makeAttempt(s2Id, s2Ts, '48 + 36', '84', '84', 2700, 'add_100_carry'),
     makeAttempt(s2Id, s2Ts, '2.5 × 4', '10', '10', 2200, 'dec_mul_int'),
     makeAttempt(s2Id, s2Ts, '1.6 × 5', '8', '8', 2950, 'dec_mul_int'),
@@ -604,7 +776,10 @@ export function buildSampleDemoData(): Pick<
   const s3Ts = now - day * 1;
   const s3Records: AttemptRecord[] = [
     makeAttempt(s3Id, s3Ts, '74 - 29', '45', '45', 2250, 'sub_100_borrow'),
-    makeAttempt(s3Id, s3Ts, '91 - 46', '45', '45', 6200, 'sub_100_borrow'),
+    makeAttempt(s3Id, s3Ts, '91 - 46', '45', '45', 6200, 'sub_100_borrow', {
+      firstKeyMs: 3600,
+      selfCorrectFrom: '5',
+    }),
     makeAttempt(s3Id, s3Ts, '52 - 18', '34', '34', 2100, 'sub_100_borrow'),
     makeAttempt(s3Id, s3Ts, '3.5 × 6', '21', '21', 2150, 'dec_mul_int'),
     makeAttempt(s3Id, s3Ts, '4.2 × 3', '12.6', '12.6', 6400, 'dec_mul_int'),
@@ -662,6 +837,10 @@ export function buildSampleDemoData(): Pick<
         createdAt: now - day * 1,
         diagnosis_summary:
           '你的表内乘除与 20 以内加减已经非常稳健，反应均在 2 秒以内。当前最主要的提速空间在「100 以内借位减法」（偶发十位忘退 1，且耗时偏高）以及「小数乘整数」的小数点定位。集中强化这两项 3~5 天即可显著跃升。',
+        habit_analysis:
+          '从按键路径看，你在 73-28 与 61-28 上先按下高十位数字 5/4 才发现退位误差；在 91-46 上能主动退格 5→⌫→45 自纠成功，说明心算检查意识很好，建议改用凑整补差先算十位整减再加尾差。',
+        multi_session_review:
+          '连续 3 组练习中，正确率从 80% 稳步提升至 100%，单题平均耗时从 3.14s 压缩至 3.39s 内波动收敛；核心错因集中在进退位偏差 (±10) 与小数末位去 0 移位。',
         tips: [
           '借位减法用「凑整补差法」：例如 73 - 28，先算 73 - 30 = 43，再把多减的 2 加回来得 45，避免十位退位出错。',
           '小数乘整数采用「先整后点」：计算 2.4 × 5 时先算 24 × 5 = 120，因数有 1 位小数，从右往左移 1 位直接得 12。',

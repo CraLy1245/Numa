@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Decimal from 'decimal.js';
 import {
+  canonicalExpressionKey,
   formatDecimalExact,
   generateLevelSession,
   generatePlacementTest,
@@ -11,6 +12,7 @@ import {
   normalizeWeights,
 } from './mathEngine';
 import { ALL_TAG_IDS, TAG_CATALOG } from './tagCatalog';
+import { getTechniqueGuide, TECHNIQUE_LIBRARY } from './techniques';
 import {
   buildEndpointUrl,
   buildGeminiGenerateUrl,
@@ -21,25 +23,31 @@ import {
   extractGeminiResponseContent,
   extractJsonFromModelOutput,
   extractOpenAIResponseContent,
+  getActiveNetworkProxy,
   getThinkingOptionsForModel,
   isGeminiNativeProvider,
   mapHttpError,
   normalizeGeminiBaseUrl,
   parseAndValidateDiagnosis,
+  parseAndValidateTechniqueLesson,
   parseGeminiModelsResponse,
   parseOpenAIModelsResponse,
   PROVIDER_PRESETS,
   resolveEffectiveThinkingMode,
+  setActiveNetworkProxy,
   stripThinkingTags,
 } from './aiService';
 import {
   buildReviewQuestions,
+  classifyErrorPattern,
   computeDailyTrends,
   computeDiagnosisEligibility,
+  computeMultiSessionReview,
   computePlacementRecommendation,
   computeTagStats,
   computeTodayProgress,
   extractReviewQueue,
+  formatInputPathTrace,
 } from './analytics';
 import {
   buildSampleDemoData,
@@ -756,5 +764,213 @@ test('loadNumaState, parseBackupPayload, lastVerified, and ActiveDrillDraft pers
     (globalThis as Record<string, unknown>).window = prevWindow;
   }
 });
+
+test('classifyErrorPattern and formatInputPathTrace capture input habits accurately', () => {
+  assert.equal(classifyErrorPattern('', '42'), 'incomplete_input');
+  assert.equal(classifyErrorPattern('24', '42'), 'digit_transposition');
+  assert.equal(classifyErrorPattern('1.25', '12.5'), 'decimal_shift');
+  assert.equal(classifyErrorPattern('38', '48'), 'carry_borrow_10');
+  assert.equal(classifyErrorPattern('47', '48'), 'ones_digit_slip');
+  assert.equal(classifyErrorPattern('99', '48'), 'other_calc_error');
+
+  const traced = formatInputPathTrace({
+    userInput: '38',
+    isCorrect: true,
+    inputPath: [
+      { t: 550, kind: 'digit', key: '3', value: '3' },
+      { t: 880, kind: 'digit', key: '7', value: '37' },
+      { t: 1200, kind: 'backspace', key: '⌫', value: '3' },
+      { t: 1510, kind: 'digit', key: '8', value: '38' },
+      { t: 1750, kind: 'submit', key: '✓', value: '38' },
+    ],
+  });
+  assert.ok(traced.includes('3'));
+  assert.ok(traced.includes('⌫'));
+  assert.ok(traced.includes('8'));
+  assert.ok(traced.includes('✓'));
+
+  const untraced = formatInputPathTrace({
+    userInput: '19',
+    isCorrect: false,
+  });
+  assert.ok(untraced.includes('19'));
+});
+
+test('generator uses Hamilton stratified allocation, anti-clump ordering, commutative dedup, and adaptive tilt', () => {
+  assert.equal(canonicalExpressionKey('12 + 34'), canonicalExpressionKey('34 + 12'));
+  assert.equal(canonicalExpressionKey('7 × 8'), canonicalExpressionKey('8 × 7'));
+
+  const rng = makeSeededRng(2026);
+  const weighted = generateWeightedSession(
+    [
+      { tag: 'add_100_carry', weight: 0.5 },
+      { tag: 'sub_100_borrow', weight: 0.3 },
+      { tag: 'mul_table', weight: 0.2 },
+    ],
+    20,
+    rng
+  );
+  assert.equal(weighted.length, 20);
+  const counts = new Map<string, number>();
+  for (let i = 0; i < weighted.length; i += 1) {
+    const q = weighted[i];
+    counts.set(q.primaryTag, (counts.get(q.primaryTag) ?? 0) + 1);
+    if (i > 0) {
+      assert.notEqual(q.primaryTag, weighted[i - 1].primaryTag);
+    }
+    const key = canonicalExpressionKey(q.expression);
+    for (let j = Math.max(0, i - 6); j < i; j += 1) {
+      assert.notEqual(key, canonicalExpressionKey(weighted[j].expression));
+    }
+  }
+  assert.equal(counts.get('add_100_carry'), 10);
+  assert.equal(counts.get('sub_100_borrow'), 6);
+  assert.equal(counts.get('mul_table'), 4);
+
+  // Adaptive level session tilts toward weak tag
+  const tilted = generateLevelSession('L2', 20, makeSeededRng(7), {
+    sub_100_borrow: 3.0,
+    add_100_no_carry: 0.1,
+    add_100_carry: 0.1,
+    sub_100_no_borrow: 0.1,
+  });
+  const borrowCount = tilted.filter((q) => q.primaryTag === 'sub_100_borrow').length;
+  const distinctTags = new Set(tilted.map((q) => q.primaryTag));
+  assert.ok(borrowCount >= 9 && borrowCount <= 12);
+  assert.equal(distinctTags.size, 4);
+});
+
+test('computeMultiSessionReview, Empirical Bayes computeTagStats, and spaced extractReviewQueue work accurately', () => {
+  const demo = buildSampleDemoData();
+  const review = computeMultiSessionReview(demo.sessions);
+  assert.equal(review.sessionCount, demo.sessions.length);
+  assert.ok(review.totalQuestions >= 20);
+  assert.ok(review.p90Ms >= review.p50Ms);
+  assert.ok(['impulsive', 'hesitant', 'steady'].includes(review.speedAccuracyStyle));
+  assert.ok(review.thinkSharePct >= 0 && review.thinkSharePct <= 100);
+  assert.ok(review.insights.length > 0);
+  assert.ok(review.errorBreakdown.length > 0);
+
+  const allRecords = demo.sessions.flatMap((s) => s.records);
+  const tagStats = computeTagStats(allRecords);
+  assert.ok(tagStats.length > 0);
+  for (const stat of tagStats) {
+    assert.ok(stat.masteryScore >= 0 && stat.masteryScore <= 100);
+    assert.ok(['improving', 'declining', 'steady'].includes(stat.trend));
+    assert.ok(stat.p90Ms >= stat.p50Ms);
+    assert.ok(stat.hesitationRate >= 0 && stat.hesitationRate <= 1);
+  }
+
+  const queue = extractReviewQueue(demo.sessions);
+  assert.ok(queue.length > 0);
+  for (let i = 1; i < queue.length; i += 1) {
+    assert.ok((queue[i - 1].priorityScore ?? 0) >= (queue[i].priorityScore ?? 0));
+  }
+  const withTrace = queue.find((item) => (item.lastInputPath?.length ?? 0) > 0);
+  assert.ok(withTrace);
+});
+
+test('TECHNIQUE_LIBRARY covers all 23 tags and AI lesson/habit/proxy/backup round-trip cleanly', () => {
+  assert.equal(Object.keys(TECHNIQUE_LIBRARY).length, ALL_TAG_IDS.length);
+  for (const tag of ALL_TAG_IDS) {
+    const guide = getTechniqueGuide(tag);
+    assert.equal(guide.tag, tag);
+    assert.ok(guide.name.length > 0);
+    assert.ok(guide.mnemonic.length > 0);
+    assert.ok(guide.formula.length > 0);
+    assert.ok(guide.steps.length >= 2);
+    assert.ok(guide.pitfall.length > 0);
+  }
+
+  const lesson = parseAndValidateTechniqueLesson(
+    JSON.stringify({
+      title: '两位数借位减法·凑整破十提速课',
+      core_method: '被减数够不够先看个位，借位不够十位少一、个位加十减。',
+      why_it_happens: '你在 83 - 47 时先敲 4 再退格改 3，说明借位十位退一容易后知后觉。',
+      walkthrough: [
+        {
+          expression: '83 - 47',
+          steps: ['3 < 7 必须借位', '十位先算 7 - 4 = 3', '个位 13 - 7 = 6，得 36'],
+          answer: '36',
+        },
+      ],
+      micro_drills: [
+        {
+          expression: '72 - 38',
+          steps: ['十位退一 6 - 3 = 3，个位 12 - 8 = 4'],
+          answer: '34',
+        },
+      ],
+    }),
+    'sub_100_borrow',
+    'Google AI Studio',
+    'gemini-2.5-flash',
+    { resolvedModel: 'gemini-2.5-flash-001', latencyMs: 420 }
+  );
+  assert.equal(lesson.tag, 'sub_100_borrow');
+  assert.equal(lesson.resolvedModel, 'gemini-2.5-flash-001');
+  assert.equal(lesson.walkthrough.length, 1);
+  assert.equal(lesson.micro_drills.length, 1);
+
+  const diag = parseAndValidateDiagnosis(
+    JSON.stringify({
+      diagnosis_summary: '借位减法首键较快但退格较多，需放慢半拍锁定十位。',
+      habit_analysis: '思考占比 62%，错题集中在十位未减 1 后的回改。',
+      multi_session_review: '近三轮正确率提升 8%，末段略显疲劳。',
+      tips: ['遇到借位先心算十位减一'],
+      next_stage: {
+        stage_name: '阶段2 · 借位专攻',
+        daily_questions: 15,
+        target_accuracy: 0.9,
+        target_avg_ms: 2800,
+        weights: [{ tag: 'sub_100_borrow', weight: 1 }],
+      },
+    }),
+    'Google AI Studio',
+    'gemini-2.5-flash'
+  );
+  assert.ok(diag.habit_analysis?.includes('62%'));
+  assert.ok(diag.multi_session_review?.includes('8%'));
+
+  setActiveNetworkProxy({
+    mode: 'custom',
+    host: '127.0.0.1',
+    port: 3067,
+    protocol: 'socks',
+  });
+  assert.deepEqual(getActiveNetworkProxy(), {
+    mode: 'custom',
+    host: '127.0.0.1',
+    port: 3067,
+    protocol: 'socks',
+  });
+  setActiveNetworkProxy({
+    mode: 'auto',
+    host: '127.0.0.1',
+    port: 3066,
+    protocol: 'http',
+  });
+
+  const base = createInitialState();
+  base.settings.networkProxy = {
+    mode: 'custom',
+    host: '127.0.0.1',
+    port: 3066,
+    protocol: 'http',
+  };
+  base.lessons = [
+    {
+      ...lesson,
+      chat: [{ id: 'm1', role: 'user', content: '怎么记忆更快？', createdAt: 1700000000000 }],
+    },
+  ];
+  const backup = createBackupPayload(base, false);
+  const restored = parseBackupPayload(JSON.stringify(backup), createInitialState());
+  assert.equal(restored.settings.networkProxy?.mode, 'custom');
+  assert.equal(restored.settings.networkProxy?.port, 3066);
+  assert.equal(restored.lessons?.length, 1);
+  assert.equal(restored.lessons?.[0].chat?.length, 1);
+});
+
 
 

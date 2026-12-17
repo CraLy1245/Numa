@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   Check,
   CheckCircle2,
@@ -12,19 +13,24 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldAlert,
   Sparkles,
   Trash2,
   Upload,
+  Wifi,
 } from 'lucide-react';
 import type {
   AIConfig,
   AppSettings,
+  NetworkProxyMode,
+  NetworkProxySettings,
   ProviderConfig,
   ProviderPresetId,
   ThinkingMode,
 } from '../types/numa';
 import {
   describeThinkingBehavior,
+  diagnoseProviderNetwork,
   fetchProviderModels,
   getProviderMeta,
   getThinkingOptionsForModel,
@@ -34,6 +40,7 @@ import {
   testAIConnection,
   type ConnectionTestResult,
   type FetchModelsResult,
+  type NetworkDiagnosticReport,
 } from '../engine/aiService';
 
 interface SettingsViewProps {
@@ -92,6 +99,10 @@ export function SettingsView({
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(
     null
   );
+  const [diagnosing, setDiagnosing] = useState(false);
+  const [diagReport, setDiagReport] = useState<NetworkDiagnosticReport | null>(
+    null
+  );
   const [includeKeysInBackup, setIncludeKeysInBackup] = useState(false);
   const [backupNotice, setBackupNotice] = useState<{
     ok: boolean;
@@ -99,6 +110,21 @@ export function SettingsView({
   } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmFactoryReset, setConfirmFactoryReset] = useState(false);
+
+  const proxyCfg: NetworkProxySettings = settings.networkProxy ?? {
+    mode: 'auto',
+    host: '127.0.0.1',
+    port: 3066,
+    protocol: 'http',
+  };
+
+  const updateProxy = (patch: Partial<NetworkProxySettings>) => {
+    setDiagReport(null);
+    setTestResult(null);
+    onUpdateSettings({
+      networkProxy: { ...proxyCfg, ...patch },
+    });
+  };
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const manualAbortRef = useRef<AbortController | null>(null);
@@ -270,6 +296,7 @@ export function SettingsView({
       model: activeMeta.defaultModel,
     });
     setTestResult(null);
+    setDiagReport(null);
   };
 
   const handleTestConnection = async () => {
@@ -289,6 +316,17 @@ export function SettingsView({
     });
     setTestResult(result);
     setTesting(false);
+  };
+
+  const handleRunNetworkDiag = async () => {
+    setDiagnosing(true);
+    setDiagReport(null);
+    try {
+      const report = await diagnoseProviderNetwork(activeId, activeCfg, proxyCfg);
+      setDiagReport(report);
+    } finally {
+      setDiagnosing(false);
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -866,6 +904,226 @@ export function SettingsView({
           </div>
         </div>
 
+        {/* Network Proxy & Karing VPN Adaptation */}
+        <div className="space-y-3 pt-2 border-t border-[#EAEAEA] dark:border-[#27272A]">
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]">
+              <Wifi className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+              <span>网络通道与 VPN / Karing 适配</span>
+            </span>
+            <span className="text-[11px] font-num text-[#71717A] dark:text-[#A1A1AA]">
+              {proxyCfg.mode === 'auto'
+                ? '自动探测'
+                : proxyCfg.mode === 'custom'
+                  ? `${proxyCfg.protocol.toUpperCase()} :${proxyCfg.port}`
+                  : '仅直连'}
+            </span>
+          </div>
+
+          <div
+            className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F4F4F5] dark:bg-[#141417]"
+            role="radiogroup"
+            aria-label="网络通道模式"
+          >
+            {(
+              [
+                { id: 'auto', label: '自动探测' },
+                { id: 'custom', label: '手动代理' },
+                { id: 'direct', label: '仅直连' },
+              ] as { id: NetworkProxyMode; label: string }[]
+            ).map((opt) => {
+              const selected = proxyCfg.mode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => updateProxy({ mode: opt.id })}
+                  className={`h-8 rounded-lg text-xs font-medium transition-[background-color,color] duration-150 ${
+                    selected
+                      ? 'bg-white dark:bg-[#27272A] text-[#09090B] dark:text-[#FAFAFA]'
+                      : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
+            {proxyCfg.mode === 'auto'
+              ? 'Android APK 内置纯 TCP 通道（规避 QUIC 漏流），自动探测 Karing (3066/3067) / Clash (7890) / v2rayNG (10809) 与 TUN 直连。'
+              : proxyCfg.mode === 'custom'
+                ? '固定经由指定本机代理端口发起纯 TCP 请求（适合 Karing 未开启 TUN 时直接走混合端口）。'
+                : '仅通过纯 TCP 直连（不尝试任何本机代理端口，适合已确认 Karing TUN 全局接管的环境）。'}
+          </p>
+
+          {proxyCfg.mode === 'custom' && (
+            <div className="space-y-2.5 rounded-xl bg-[#FAFAFA] dark:bg-[#141417] border border-[#EAEAEA] dark:border-[#27272A] p-3">
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: 'Karing 全局 3066', port: 3066 },
+                  { label: 'Karing 规则 3067', port: 3067 },
+                  { label: 'Clash 7890', port: 7890 },
+                  { label: 'v2rayNG 10809', port: 10809 },
+                ].map((preset) => {
+                  const isActivePreset =
+                    proxyCfg.host === '127.0.0.1' &&
+                    proxyCfg.port === preset.port &&
+                    proxyCfg.protocol === 'http';
+                  return (
+                    <button
+                      key={preset.port}
+                      type="button"
+                      onClick={() =>
+                        updateProxy({
+                          host: '127.0.0.1',
+                          port: preset.port,
+                          protocol: 'http',
+                        })
+                      }
+                      className={`px-2 h-7 rounded-lg text-[11px] font-num border transition-colors ${
+                        isActivePreset
+                          ? 'bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] border-transparent'
+                          : 'bg-white dark:bg-[#0B0B0D] text-[#52525B] dark:text-[#A1A1AA] border-[#EAEAEA] dark:border-[#27272A]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-[84px_1fr_76px] gap-2">
+                <select
+                  aria-label="代理协议"
+                  value={proxyCfg.protocol}
+                  onChange={(e) =>
+                    updateProxy({
+                      protocol: e.target.value === 'socks' ? 'socks' : 'http',
+                    })
+                  }
+                  className="h-9 px-2 rounded-lg border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] text-xs font-num text-[#09090B] dark:text-[#FAFAFA]"
+                >
+                  <option value="http">HTTP</option>
+                  <option value="socks">SOCKS5</option>
+                </select>
+                <input
+                  type="text"
+                  aria-label="代理主机地址"
+                  value={proxyCfg.host}
+                  onChange={(e) => updateProxy({ host: e.target.value })}
+                  placeholder="127.0.0.1"
+                  className="h-9 px-2.5 rounded-lg border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] text-xs font-num text-[#09090B] dark:text-[#FAFAFA]"
+                />
+                <input
+                  type="number"
+                  aria-label="代理端口"
+                  min={1}
+                  max={65535}
+                  value={proxyCfg.port}
+                  onChange={(e) => {
+                    const p = parseInt(e.target.value, 10);
+                    if (Number.isFinite(p)) {
+                      updateProxy({ port: Math.max(1, Math.min(65535, p)) });
+                    }
+                  }}
+                  className="h-9 px-2 rounded-lg border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] text-xs font-num text-[#09090B] dark:text-[#FAFAFA]"
+                />
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={diagnosing}
+            onClick={() => void handleRunNetworkDiag()}
+            className="w-full h-10 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] hover:bg-[#F4F4F5] dark:hover:bg-[#1F1F24] flex items-center justify-center gap-1.5 disabled:opacity-50 numa-press"
+          >
+            {diagnosing ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>正在逐项排查直连与 Karing / Clash 端口...</span>
+              </>
+            ) : (
+              <>
+                <Activity className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                <span>一键网络诊断 (排查 Karing / Gemini)</span>
+              </>
+            )}
+          </button>
+
+          {diagReport && (
+            <div className="rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] p-3.5 space-y-2.5 text-xs numa-pop-in">
+              {diagReport.geoBlocked && (
+                <div className="flex items-start gap-2 text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-500/30 rounded-lg p-2.5 text-[11px] leading-relaxed">
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    已连接至 Google 服务器，但当前代理节点 IP 触发地区限制（常见于香港/部分亚洲节点），请在 Karing 切换美国、日本或新加坡节点。
+                  </span>
+                </div>
+              )}
+
+              <p className="font-medium text-[#09090B] dark:text-[#FAFAFA] leading-relaxed">
+                {diagReport.summary}
+              </p>
+
+              <div className="space-y-1.5">
+                {diagReport.steps.map((step, sIdx) => (
+                  <div
+                    key={sIdx}
+                    className="flex items-start justify-between gap-2 text-[11px] py-1 border-t border-[#EAEAEA] dark:border-[#27272A] first:border-t-0"
+                  >
+                    <div className="flex items-start gap-1.5 min-w-0">
+                      <span
+                        className={`w-2 h-2 rounded-full mt-1 shrink-0 ${
+                          step.ok
+                            ? 'bg-emerald-500'
+                            : step.geoBlocked
+                              ? 'bg-amber-500'
+                              : 'bg-rose-500'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                          {step.channel}
+                        </div>
+                        <div className="text-[#71717A] dark:text-[#A1A1AA] break-words">
+                          {step.detail}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] shrink-0">
+                      {step.elapsedMs}ms
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {diagReport.recommendedProxy && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!diagReport.recommendedProxy) return;
+                    updateProxy({
+                      mode: 'custom',
+                      host: diagReport.recommendedProxy.host,
+                      port: diagReport.recommendedProxy.port,
+                      protocol: diagReport.recommendedProxy.protocol,
+                    });
+                  }}
+                  className="w-full h-9 rounded-lg bg-[#2563EB] text-white text-xs font-medium numa-press"
+                >
+                  一键应用推荐代理 ({diagReport.recommendedProxy.host}:
+                  {diagReport.recommendedProxy.port})
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Connection Test Button & Result */}
         <button
           type="button"
@@ -1115,7 +1373,7 @@ export function SettingsView({
       </section>
 
       <footer className="pt-1 text-center text-[11px] font-num tabular-nums text-[#A1A1AA] dark:text-[#71717A]">
-        Numa v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0'} · 本地毫秒出题引擎
+        Numa v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.0'} · 本地毫秒出题引擎
       </footer>
     </div>
   );
