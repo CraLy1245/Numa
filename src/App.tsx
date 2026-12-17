@@ -24,8 +24,10 @@ import {
   generateWeightedSession,
 } from './engine/mathEngine';
 import {
+  buildReviewQuestions,
   computePlacementRecommendation,
   computeTodayProgress,
+  extractReviewQueue,
 } from './engine/analytics';
 import { getLevelInfo } from './engine/tagCatalog';
 import { BottomNav } from './components/BottomNav';
@@ -75,6 +77,11 @@ export default function App() {
   const todayProgress = useMemo(
     () => computeTodayProgress(state.sessions, state.currentPlan),
     [state.sessions, state.currentPlan]
+  );
+
+  const reviewQueue = useMemo(
+    () => extractReviewQueue(state.sessions, state.resolvedReviewMap),
+    [state.sessions, state.resolvedReviewMap]
   );
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
@@ -132,12 +139,24 @@ export default function App() {
     [state.settings.defaultQuestionCount]
   );
 
+  const handleStartReviewDrill = useCallback(() => {
+    const questions = buildReviewQuestions(reviewQueue, 15);
+    if (questions.length === 0) return;
+    setActiveDrill({
+      mode: 'review',
+      stageName: '错题与卡顿专项消灭',
+      questions,
+    });
+  }, [reviewQueue]);
+
   const handleRestartDrill = useCallback(() => {
     if (!activeDrill) return;
     if (activeDrill.mode === 'placement') {
       handleStartPlacement();
     } else if (activeDrill.mode === 'plan') {
       handleStartPlanDrill();
+    } else if (activeDrill.mode === 'review') {
+      handleStartReviewDrill();
     } else if (activeDrill.mode === 'level') {
       const levelId = activeDrill.questions[0]?.level ?? 'L1';
       handleStartLevelDrill(levelId);
@@ -152,17 +171,30 @@ export default function App() {
     handleStartLevelDrill,
     handleStartPlacement,
     handleStartPlanDrill,
+    handleStartReviewDrill,
     handleStartWeakTagsDrill,
   ]);
 
   const handleSessionComplete = useCallback((session: SessionRecord) => {
     setState((prev) => {
       const nextSessions = [...prev.sessions, session];
+      // Eliminate any review items answered correctly during a review drill
+      let nextResolved = prev.resolvedReviewMap;
+      if (session.mode === 'review') {
+        nextResolved = { ...prev.resolvedReviewMap };
+        for (const rec of session.records) {
+          if (rec.isCorrect) {
+            nextResolved[rec.expression] = rec.timestamp;
+          }
+        }
+      }
+
       if (session.mode === 'placement') {
         const rec = computePlacementRecommendation(session.records);
         return {
           ...prev,
           sessions: nextSessions,
+          resolvedReviewMap: nextResolved,
           placementCompleted: true,
           estimatedLevel: rec.estimatedLevel,
           currentPlan:
@@ -172,6 +204,7 @@ export default function App() {
       return {
         ...prev,
         sessions: nextSessions,
+        resolvedReviewMap: nextResolved,
       };
     });
   }, []);
@@ -244,6 +277,7 @@ export default function App() {
       currentPlan: DEFAULT_PLAN,
       placementCompleted: false,
       estimatedLevel: 'L1',
+      resolvedReviewMap: {},
     }));
   }, []);
 
@@ -252,6 +286,7 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       ...demo,
+      resolvedReviewMap: {},
     }));
   }, []);
 
@@ -282,15 +317,23 @@ export default function App() {
                 <TrainView
                   theme={state.settings.theme}
                   autoJudge={state.settings.autoJudge}
+                  soundFeedback={state.settings.soundFeedback}
                   defaultQuestionCount={state.settings.defaultQuestionCount}
                   placementCompleted={state.placementCompleted}
                   estimatedLevel={state.estimatedLevel}
                   currentPlan={state.currentPlan}
                   todayProgress={todayProgress}
+                  reviewQueue={reviewQueue}
+                  hasAnyHistory={state.sessions.length > 0}
                   onToggleTheme={() =>
                     updateSettings({
                       theme:
                         state.settings.theme === 'dark' ? 'light' : 'dark',
+                    })
+                  }
+                  onToggleSound={() =>
+                    updateSettings({
+                      soundFeedback: !state.settings.soundFeedback,
                     })
                   }
                   onSetAutoJudge={(autoJudge) => updateSettings({ autoJudge })}
@@ -299,6 +342,7 @@ export default function App() {
                   }
                   onStartPlacement={handleStartPlacement}
                   onStartPlanDrill={handleStartPlanDrill}
+                  onStartReviewDrill={handleStartReviewDrill}
                   onStartLevelDrill={handleStartLevelDrill}
                 />
               )}
@@ -310,6 +354,7 @@ export default function App() {
                   sessions={state.sessions}
                   aiConfig={state.aiConfig}
                   todayProgress={todayProgress}
+                  onStartPlacement={handleStartPlacement}
                   onStartPlanDrill={handleStartPlanDrill}
                   onApplyDiagnosis={handleApplyDiagnosis}
                   onOpenSettings={() => setActiveTab('settings')}
@@ -321,7 +366,9 @@ export default function App() {
                   sessions={state.sessions}
                   estimatedLevel={state.estimatedLevel}
                   theme={state.settings.theme}
+                  reviewQueue={reviewQueue}
                   onStartPlacement={handleStartPlacement}
+                  onStartReviewDrill={handleStartReviewDrill}
                   onStartWeakTagsDrill={handleStartWeakTagsDrill}
                   onLoadDemoData={handleLoadDemoData}
                 />

@@ -55,7 +55,22 @@ export interface AttemptRecord {
   tags: string[];
 }
 
-export type SessionMode = 'placement' | 'plan' | 'level' | 'mistakes';
+export type SessionMode = 'placement' | 'plan' | 'level' | 'mistakes' | 'review';
+
+export type ReviewReason = 'wrong' | 'slow' | 'both';
+
+export interface ReviewItem {
+  expression: string;
+  correctAnswer: string;
+  level: LevelId;
+  primaryTag: TagId;
+  tags: string[];
+  reason: ReviewReason;
+  lastTimestamp: number;
+  lastDurationMs: number;
+  tagAvgMs: number;
+  lastUserInput?: string;
+}
 
 export interface SessionRecord {
   id: string;
@@ -129,6 +144,7 @@ export interface NumaState {
   diagnoses: AIDiagnosisResult[];
   placementCompleted: boolean;
   estimatedLevel: LevelId;
+  resolvedReviewMap: Record<string, number>;
 }
 
 export interface NumaBackupPayload {

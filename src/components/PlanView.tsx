@@ -1,11 +1,14 @@
 import { useState } from 'react';
 import {
   AlertCircle,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Compass,
   Loader2,
   Play,
+  RotateCcw,
   Settings2,
   Sparkles,
 } from 'lucide-react';
@@ -25,6 +28,7 @@ interface PlanViewProps {
   sessions: SessionRecord[];
   aiConfig: AIConfig;
   todayProgress: TodayProgress;
+  onStartPlacement: () => void;
   onStartPlanDrill: () => void;
   onApplyDiagnosis: (result: AIDiagnosisResult) => void;
   onOpenSettings: () => void;
@@ -36,6 +40,7 @@ export function PlanView({
   sessions,
   aiConfig,
   todayProgress,
+  onStartPlacement,
   onStartPlanDrill,
   onApplyDiagnosis,
   onOpenSettings,
@@ -43,6 +48,9 @@ export function PlanView({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [expandedArchiveId, setExpandedArchiveId] = useState<string | null>(
+    null
+  );
 
   const activePreset = getProviderMeta(aiConfig.activeProvider);
   const activeProviderCfg = aiConfig.providers[aiConfig.activeProvider];
@@ -73,7 +81,7 @@ export function PlanView({
   };
 
   return (
-    <div className="px-5 pt-4 pb-28 space-y-6">
+    <div className="px-5 pt-safe pb-28 space-y-6">
       <header>
         <h1 className="text-xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
           训练计划
@@ -189,15 +197,13 @@ export function PlanView({
 
       {/* AI Diagnosis Trigger Section */}
       <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] p-5 space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-              AI 深度诊断与规划
-            </h2>
-            <p className="mt-1 text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
-              汇总本地错题标签与毫秒耗时，由大模型分析薄弱环节、传授速算技巧并下发下一阶段权重。
-            </p>
-          </div>
+        <div>
+          <h2 className="text-base font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+            AI 深度诊断与规划
+          </h2>
+          <p className="mt-1 text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
+            汇总本地错题标签与毫秒耗时，由大模型分析薄弱环节、传授速算技巧并下发下一阶段权重（兼容思考模型自动剥离思考链）。
+          </p>
         </div>
 
         <div className="flex items-center justify-between text-xs text-[#71717A] dark:text-[#A1A1AA] py-2 border-y border-[#EAEAEA] dark:border-[#27272A]">
@@ -223,17 +229,39 @@ export function PlanView({
             className="rounded-xl border border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 p-3.5 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2.5"
           >
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <div className="space-y-2 flex-1 min-w-0">
+            <div className="space-y-2.5 flex-1 min-w-0">
               <p className="leading-relaxed break-words">{errorMsg}</p>
-              {!hasApiKey && (
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="underline font-medium"
-                >
-                  立即前往「设置」填入 API Key
-                </button>
-              )}
+              <div className="flex items-center gap-3 flex-wrap">
+                {sessions.length > 0 && hasApiKey && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleRunDiagnosis}
+                    className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-rose-600 text-white font-medium text-xs transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>一键重试</span>
+                  </button>
+                )}
+                {!hasApiKey && (
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="underline font-medium"
+                  >
+                    立即前往「设置」填入 API Key
+                  </button>
+                )}
+                {sessions.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={onStartPlacement}
+                    className="underline font-medium"
+                  >
+                    先去做首次摸底测试
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -258,7 +286,7 @@ export function PlanView({
         </button>
       </section>
 
-      {/* Latest Diagnosis & Speed-Math Tips */}
+      {/* Latest Diagnosis & Speed-Math Tips OR Warm Empty State */}
       {latestDiagnosis ? (
         <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] p-5 space-y-4">
           <div className="flex items-center justify-between text-xs text-[#71717A] dark:text-[#A1A1AA]">
@@ -275,7 +303,7 @@ export function PlanView({
 
           <div className="pt-3 border-t border-[#EAEAEA] dark:border-[#27272A] space-y-2.5">
             <h3 className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">
-              针对性速算技巧
+              针对性速算口诀与技巧
             </h3>
             <ol className="space-y-2.5">
               {latestDiagnosis.tips.map((tip, idx) => (
@@ -293,50 +321,114 @@ export function PlanView({
           </div>
         </section>
       ) : (
-        <section className="rounded-2xl border border-dashed border-[#D4D4D8] dark:border-[#27272A] p-5 text-center space-y-1.5">
-          <p className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
-            尚无 AI 诊断记录
-          </p>
-          <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
-            完成 1~2 组练习后，在「设置」中填入任意厂商 API Key 即可解锁专属速算技巧与动态出题权重。
-          </p>
+        <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] p-6 text-center space-y-3">
+          <div className="w-10 h-10 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] flex items-center justify-center mx-auto text-[#52525B] dark:text-[#A1A1AA]">
+            <Compass className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+              {sessions.length === 0
+                ? '完成首次摸底，开启专属诊断'
+                : '你的第一份 AI 诊断已准备就绪'}
+            </h3>
+            <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
+              {sessions.length === 0
+                ? '只需 2 分钟完成 20 题阶梯摸底，Numa 就能精准画像你的口算薄弱点，再结合 AI 为你定制速算口诀。'
+                : '已在本地积累答题轨迹，配置任意模型 Key 后即可生成个性化速算口诀并永久归档。'}
+            </p>
+          </div>
+          {sessions.length === 0 && (
+            <button
+              type="button"
+              onClick={onStartPlacement}
+              className="mt-1 inline-flex items-center justify-center gap-1.5 px-4 h-10 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] hover:bg-[#FAFAFA] dark:hover:bg-[#141417] transition-colors"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>去完成首次摸底测试</span>
+            </button>
+          )}
         </section>
       )}
 
-      {/* Past Diagnoses History */}
-      {diagnoses.length > 1 && (
+      {/* Permanent Collapsible Diagnosis Archive */}
+      {diagnoses.length > 0 && (
         <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] overflow-hidden">
           <button
             type="button"
             onClick={() => setShowHistory((v) => !v)}
             aria-expanded={showHistory}
-            className="w-full px-4 h-12 flex items-center justify-between text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
+            className="w-full px-4 h-12 flex items-center justify-between text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] hover:bg-[#FAFAFA] dark:hover:bg-[#141417] transition-colors"
           >
-            <span>历史诊断记录 ({diagnoses.length - 1})</span>
+            <span className="flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-[#71717A] dark:text-[#A1A1AA]" />
+              <span>历史诊断记录与速算档案 ({diagnoses.length})</span>
+            </span>
             {showHistory ? (
-              <ChevronUp className="w-4 h-4" />
+              <ChevronUp className="w-4 h-4 text-[#71717A]" />
             ) : (
-              <ChevronDown className="w-4 h-4" />
+              <ChevronDown className="w-4 h-4 text-[#71717A]" />
             )}
           </button>
 
           {showHistory && (
             <div className="divide-y divide-[#EAEAEA] dark:divide-[#27272A] border-t border-[#EAEAEA] dark:border-[#27272A]">
-              {diagnoses.slice(1).map((d) => (
-                <div key={d.id} className="p-4 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                      {d.next_stage.stage_name}
-                    </span>
-                    <span className="font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
-                      {new Date(d.createdAt).toLocaleDateString('zh-CN')}
-                    </span>
+              {diagnoses.map((d, index) => {
+                const isOpen = expandedArchiveId === d.id || (expandedArchiveId === null && index === 0);
+                return (
+                  <div key={d.id} className="p-4 space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedArchiveId(isOpen ? '__none__' : d.id)
+                      }
+                      aria-expanded={isOpen}
+                      className="w-full flex items-center justify-between gap-2 text-left"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
+                          {d.next_stage.stage_name}
+                        </div>
+                        <div className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+                          {new Date(d.createdAt).toLocaleString('zh-CN', {
+                            month: '2-digit',
+                            day: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}{' '}
+                          · {d.model} · 目标 {Math.round(d.next_stage.target_accuracy * 100)}% /{' '}
+                          {(d.next_stage.target_avg_ms / 1000).toFixed(1)}s
+                        </div>
+                      </div>
+                      {isOpen ? (
+                        <ChevronUp className="w-4 h-4 text-[#A1A1AA] shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-[#A1A1AA] shrink-0" />
+                      )}
+                    </button>
+
+                    {isOpen && (
+                      <div className="pt-2 space-y-2.5 border-t border-[#EAEAEA] dark:border-[#27272A]">
+                        <p className="text-xs text-[#52525B] dark:text-[#D4D4D8] leading-relaxed">
+                          {d.diagnosis_summary}
+                        </p>
+                        <ol className="space-y-1.5">
+                          {d.tips.map((tip, tipIdx) => (
+                            <li
+                              key={tipIdx}
+                              className="text-xs leading-relaxed text-[#71717A] dark:text-[#A1A1AA] flex gap-2"
+                            >
+                              <span className="font-num tabular-nums shrink-0">
+                                0{tipIdx + 1}.
+                              </span>
+                              <span>{tip}</span>
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
                   </div>
-                  <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
-                    {d.diagnosis_summary}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

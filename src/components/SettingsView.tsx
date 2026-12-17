@@ -109,7 +109,7 @@ export function SettingsView({
   };
 
   return (
-    <div className="px-5 pt-4 pb-28 space-y-6">
+    <div className="px-5 pt-safe pb-28 space-y-6">
       <header>
         <h1 className="text-xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
           设置
@@ -190,10 +190,10 @@ export function SettingsView({
         <div className="p-4 flex items-center justify-between gap-3">
           <div>
             <div className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
-              按键轻音反馈
+              按键音效
             </div>
             <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-              键盘输入与答对答错的微弱提示音
+              清脆按键音与答对/答错微提示音（默认开启）
             </div>
           </div>
           <button

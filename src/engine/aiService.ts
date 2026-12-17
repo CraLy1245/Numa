@@ -131,37 +131,62 @@ export function buildEndpointUrl(baseUrl: string): string {
 }
 
 /**
- * Resiliently extract JSON from raw LLM text (supports markdown ```json fences and prose wrappers).
+ * Strip reasoning-model thinking blocks (e.g., deepseek-reasoner <think>...</think>)
+ * and redundant markdown fence markers before JSON extraction.
+ */
+export function stripThinkingTags(rawText: string): string {
+  // Remove paired <think>...</think> blocks (case-insensitive, multiline)
+  let cleaned = rawText.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
+  // Handle unclosed <think> prefix if model stopped mid-thought before JSON
+  if (/<think\b[^>]*>/i.test(cleaned) && !/<\/think>/i.test(cleaned)) {
+    const braceIdx = cleaned.indexOf('{');
+    if (braceIdx !== -1) {
+      cleaned = cleaned.slice(braceIdx);
+    } else {
+      cleaned = cleaned.replace(/<think\b[^>]*>[\s\S]*/gi, '');
+    }
+  }
+  return cleaned.trim();
+}
+
+/**
+ * Resiliently extract JSON from raw LLM text.
+ * Supports reasoning <think> tags, markdown ```json fences, stray backticks, and prose wrappers.
  */
 export function extractJsonFromModelOutput(rawText: string): unknown {
-  const trimmed = rawText.trim();
-  if (!trimmed) {
-    throw new Error('模型返回内容为空，无法解析诊断结果');
+  const cleaned = stripThinkingTags(rawText);
+  if (!cleaned) {
+    throw new Error('模型未返回有效诊断内容（可能仅输出了思考过程），请点击一键重试');
   }
 
   // 1. Try direct JSON.parse
   try {
-    return JSON.parse(trimmed);
+    return JSON.parse(cleaned);
   } catch {
     // continue
   }
 
-  // 2. Try fenced ```json ... ``` or ``` ... ```
-  const fenceRegex = /```(?:json|JSON)?\s*([\s\S]*?)```/;
-  const fenceMatch = trimmed.match(fenceRegex);
-  if (fenceMatch && fenceMatch[1]) {
+  // 2. Try all fenced ```json ... ``` or ``` ... ``` blocks (prefer the last valid JSON block)
+  const fenceRegex = /```(?:json|JSON)?\s*([\s\S]*?)```/g;
+  let match: RegExpExecArray | null;
+  const fenceCandidates: string[] = [];
+  while ((match = fenceRegex.exec(cleaned)) !== null) {
+    if (match[1]) fenceCandidates.push(match[1].trim());
+  }
+  for (let i = fenceCandidates.length - 1; i >= 0; i -= 1) {
     try {
-      return JSON.parse(fenceMatch[1].trim());
+      return JSON.parse(fenceCandidates[i]);
     } catch {
       // continue
     }
   }
 
-  // 3. Try outermost balanced curly braces { ... }
-  const firstBrace = trimmed.indexOf('{');
-  const lastBrace = trimmed.lastIndexOf('}');
+  // 3. Strip stray backtick fences and try outermost balanced curly braces { ... }
+  const noFences = cleaned.replace(/```(?:json|JSON)?/g, '').trim();
+  const firstBrace = noFences.indexOf('{');
+  const lastBrace = noFences.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace > firstBrace) {
-    const candidate = trimmed.slice(firstBrace, lastBrace + 1);
+    const candidate = noFences.slice(firstBrace, lastBrace + 1);
     try {
       return JSON.parse(candidate);
     } catch {
@@ -169,7 +194,7 @@ export function extractJsonFromModelOutput(rawText: string): unknown {
     }
   }
 
-  throw new Error('模型输出不是有效的 JSON 格式，请重试或更换更稳定的模型');
+  throw new Error('AI 返回的内容格式解析失败，请点击「一键重试」或切换更稳定的模型');
 }
 
 /**

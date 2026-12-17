@@ -31,7 +31,7 @@ export function createInitialState(): NumaState {
     settings: {
       theme: 'light',
       autoJudge: true,
-      soundFeedback: false,
+      soundFeedback: true,
       defaultQuestionCount: 15,
     },
     aiConfig: createDefaultAIConfig(),
@@ -40,6 +40,7 @@ export function createInitialState(): NumaState {
     diagnoses: [],
     placementCompleted: false,
     estimatedLevel: 'L1',
+    resolvedReviewMap: {},
   };
 }
 
@@ -97,6 +98,10 @@ export function loadNumaState(): NumaState {
       diagnoses: Array.isArray(parsed.diagnoses) ? parsed.diagnoses : [],
       placementCompleted: Boolean(parsed.placementCompleted),
       estimatedLevel: parsed.estimatedLevel ?? 'L1',
+      resolvedReviewMap:
+        parsed.resolvedReviewMap && typeof parsed.resolvedReviewMap === 'object'
+          ? parsed.resolvedReviewMap
+          : {},
     };
   } catch {
     return initial;
@@ -137,6 +142,7 @@ export function createBackupPayload(
       diagnoses: state.diagnoses,
       placementCompleted: state.placementCompleted,
       estimatedLevel: state.estimatedLevel,
+      resolvedReviewMap: state.resolvedReviewMap,
       includeApiKeys,
       aiConfig: {
         activeProvider: state.aiConfig.activeProvider,
@@ -212,6 +218,10 @@ export function parseBackupPayload(
         ? d.placementCompleted
         : currentState.placementCompleted,
     estimatedLevel: (d.estimatedLevel as LevelId) ?? currentState.estimatedLevel,
+    resolvedReviewMap:
+      d.resolvedReviewMap && typeof d.resolvedReviewMap === 'object'
+        ? d.resolvedReviewMap
+        : currentState.resolvedReviewMap,
   };
 }
 
@@ -281,13 +291,13 @@ export function buildSampleDemoData(): Pick<
   const s3Id = 'demo_s3';
   const s3Ts = now - day * 1;
   const s3Records: AttemptRecord[] = [
-    makeAttempt(s3Id, s3Ts, '74 - 29', '45', '45', 2650, 'sub_100_borrow'),
-    makeAttempt(s3Id, s3Ts, '91 - 46', '45', '45', 2800, 'sub_100_borrow'),
-    makeAttempt(s3Id, s3Ts, '52 - 18', '34', '34', 2400, 'sub_100_borrow'),
-    makeAttempt(s3Id, s3Ts, '3.5 × 6', '21', '21', 2750, 'dec_mul_int'),
-    makeAttempt(s3Id, s3Ts, '4.2 × 3', '12.6', '12.6', 2900, 'dec_mul_int'),
-    makeAttempt(s3Id, s3Ts, '5.6 ÷ 0.8', '7', '7', 2500, 'dec_div_exact'),
-    makeAttempt(s3Id, s3Ts, '6.3 ÷ 0.7', '9', '9', 2350, 'dec_div_exact'),
+    makeAttempt(s3Id, s3Ts, '74 - 29', '45', '45', 2250, 'sub_100_borrow'),
+    makeAttempt(s3Id, s3Ts, '91 - 46', '45', '45', 6200, 'sub_100_borrow'),
+    makeAttempt(s3Id, s3Ts, '52 - 18', '34', '34', 2100, 'sub_100_borrow'),
+    makeAttempt(s3Id, s3Ts, '3.5 × 6', '21', '21', 2150, 'dec_mul_int'),
+    makeAttempt(s3Id, s3Ts, '4.2 × 3', '12.6', '12.6', 6400, 'dec_mul_int'),
+    makeAttempt(s3Id, s3Ts, '5.6 ÷ 0.8', '7', '7', 2300, 'dec_div_exact'),
+    makeAttempt(s3Id, s3Ts, '6.3 ÷ 0.7', '9', '9', 2200, 'dec_div_exact'),
     makeAttempt(s3Id, s3Ts, '38 × 4', '152', '152', 3500, 'mul_2x1'),
   ];
 

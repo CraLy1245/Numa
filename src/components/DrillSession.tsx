@@ -9,6 +9,7 @@ import type {
 import { isAnswerExactMatch } from '../engine/mathEngine';
 import { TAG_CATALOG } from '../engine/tagCatalog';
 import { playFeedbackTone } from '../engine/sound';
+import { triggerHaptic } from '../engine/haptics';
 import { NumericKeypad } from './NumericKeypad';
 
 export interface ActiveDrillConfig {
@@ -122,6 +123,7 @@ export function DrillSession({
       setRecords(nextRecords);
       setFeedback(isCorrect ? 'correct' : 'wrong');
       playFeedbackTone(isCorrect ? 'correct' : 'wrong', soundFeedback);
+      triggerHaptic(isCorrect ? 'success' : 'error');
 
       const delay = isCorrect ? 180 : 680;
       timerRef.current = window.setTimeout(() => {
@@ -163,6 +165,7 @@ export function DrillSession({
         input === '0' ? digit : `${input}${digit}`;
       setInput(next);
       playFeedbackTone('tap', soundFeedback);
+      triggerHaptic('light');
 
       if (autoJudge && isAnswerExactMatch(next, currentQuestion.answer, 'auto')) {
         commitAttempt(next, true);
@@ -178,6 +181,7 @@ export function DrillSession({
     const next = input === '' ? '0.' : `${input}.`;
     setInput(next);
     playFeedbackTone('tap', soundFeedback);
+    triggerHaptic('light');
   }, [currentQuestion, input, soundFeedback]);
 
   const handleBackspace = useCallback(() => {
@@ -185,12 +189,14 @@ export function DrillSession({
     if (!input) return;
     setInput((prev) => prev.slice(0, -1));
     playFeedbackTone('tap', soundFeedback);
+    triggerHaptic('light');
   }, [input, soundFeedback]);
 
   const handleClear = useCallback(() => {
     if (lockedRef.current) return;
     setInput('');
     playFeedbackTone('tap', soundFeedback);
+    triggerHaptic('light');
   }, [soundFeedback]);
 
   const handleConfirm = useCallback(() => {
@@ -233,18 +239,20 @@ export function DrillSession({
 
     return (
       <div className="flex flex-col min-h-dvh bg-[#FAFAFA] dark:bg-[#000000]">
-        <header className="flex items-center justify-between px-5 h-14 border-b border-[#EAEAEA] dark:border-[#27272A]">
-          <span className="text-sm font-medium text-[#71717A] dark:text-[#A1A1AA]">
-            训练结算
-          </span>
-          <button
-            type="button"
-            onClick={onExit}
-            className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
-            aria-label="返回训练主页"
-          >
-            <X className="w-5 h-5" />
-          </button>
+        <header className="pt-safe-bar border-b border-[#EAEAEA] dark:border-[#27272A]">
+          <div className="flex items-center justify-between px-5 h-14">
+            <span className="text-sm font-medium text-[#71717A] dark:text-[#A1A1AA]">
+              训练结算
+            </span>
+            <button
+              type="button"
+              onClick={onExit}
+              className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
+              aria-label="返回训练主页"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 overflow-y-auto px-5 py-6 space-y-6">
@@ -297,6 +305,21 @@ export function DrillSession({
               </div>
             </div>
           </div>
+
+          {config.mode === 'review' && (
+            <div className="p-4 rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D]">
+              <div className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                已成功消灭{' '}
+                <span className="font-num tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {finishedSession.correctCount}
+                </span>{' '}
+                道错题与卡顿题
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-[#71717A] dark:text-[#A1A1AA]">
+                答对的题目已自动移出待消灭列表，剩余未过关题仍保留在复刷队列中供继续攻克。
+              </p>
+            </div>
+          )}
 
           {config.mode === 'placement' && (
             <div className="p-4 rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D]">
@@ -387,7 +410,7 @@ export function DrillSession({
       data-testid="active-drill"
     >
       {/* Top Bar */}
-      <header className="shrink-0">
+      <header className="shrink-0 pt-safe-bar">
         <div className="flex items-center justify-between px-4 h-13">
           <button
             type="button"

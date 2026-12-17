@@ -10,8 +10,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Play, RotateCcw } from 'lucide-react';
-import type { LevelId, SessionRecord, TagId } from '../types/numa';
+import { BarChart3, CheckCircle2, Flame, Play, RotateCcw } from 'lucide-react';
+import type { LevelId, ReviewItem, SessionRecord, TagId } from '../types/numa';
 import {
   computeDailyTrends,
   computeTagStats,
@@ -23,7 +23,9 @@ interface StatsViewProps {
   sessions: SessionRecord[];
   estimatedLevel: LevelId;
   theme: 'light' | 'dark';
+  reviewQueue: ReviewItem[];
   onStartPlacement: () => void;
+  onStartReviewDrill: () => void;
   onStartWeakTagsDrill: (tags: TagId[]) => void;
   onLoadDemoData: () => void;
 }
@@ -34,7 +36,9 @@ export function StatsView({
   sessions,
   estimatedLevel,
   theme,
+  reviewQueue,
   onStartPlacement,
+  onStartReviewDrill,
   onStartWeakTagsDrill,
   onLoadDemoData,
 }: StatsViewProps) {
@@ -81,9 +85,16 @@ export function StatsView({
     color: theme === 'dark' ? '#FAFAFA' : '#09090B',
   };
 
+  const wrongReviewCount = reviewQueue.filter(
+    (item) => item.reason === 'wrong' || item.reason === 'both'
+  ).length;
+  const slowReviewCount = reviewQueue.filter(
+    (item) => item.reason === 'slow'
+  ).length;
+
   if (sessions.length === 0) {
     return (
-      <div className="px-5 pt-4 pb-24 space-y-6">
+      <div className="px-5 pt-safe pb-28 space-y-6">
         <header>
           <h1 className="text-xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
             统计分析
@@ -94,19 +105,22 @@ export function StatsView({
         </header>
 
         <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] p-6 text-center space-y-4">
+          <div className="w-11 h-11 rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] flex items-center justify-center mx-auto text-[#52525B] dark:text-[#A1A1AA]">
+            <BarChart3 className="w-5 h-5" />
+          </div>
           <div className="space-y-1.5">
             <h2 className="text-base font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-              暂无训练数据
+              你的进步曲线将从这里开始
             </h2>
             <p className="text-xs leading-relaxed text-[#71717A] dark:text-[#A1A1AA]">
-              完成首次摸底测试或任意一组练习后，系统将自动在此绘制你的速度与准确率进化曲线。
+              先用 2 分钟完成一次「首次摸底测试」，Numa 会自动记录每道题的毫秒耗时与薄弱题型，为你绘制专属提速轨迹。
             </p>
           </div>
           <div className="space-y-2.5 pt-1">
             <button
               type="button"
               onClick={onStartPlacement}
-              className="w-full h-11 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-sm font-medium flex items-center justify-center gap-2"
+              className="w-full h-11 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-sm font-medium flex items-center justify-center gap-2 transition-transform active:scale-[0.98]"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>开始首次摸底测试</span>
@@ -125,7 +139,7 @@ export function StatsView({
   }
 
   return (
-    <div className="px-5 pt-4 pb-28 space-y-6">
+    <div className="px-5 pt-safe pb-28 space-y-6">
       <header>
         <h1 className="text-xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
           统计分析
@@ -278,6 +292,84 @@ export function StatsView({
             </BarChart>
           </ResponsiveContainer>
         </div>
+      </section>
+
+      {/* Mistakes & Slow-Question Elimination Card */}
+      <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] p-4 space-y-3.5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] flex items-center justify-center shrink-0 ${
+                reviewQueue.length > 0
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {reviewQueue.length > 0 ? (
+                <Flame className="w-4 h-4" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                错题与卡顿专项复刷
+              </h2>
+              <p className="text-xs font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+                {reviewQueue.length > 0
+                  ? `待消灭 ${reviewQueue.length} 题 · ${wrongReviewCount} 错题 · ${slowReviewCount} 卡顿 (>1.5×均耗)`
+                  : '当前已全部消灭，暂无待复刷题目'}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {reviewQueue.length > 0 && (
+          <>
+            <div className="divide-y divide-[#EAEAEA] dark:divide-[#27272A] border-t border-[#EAEAEA] dark:border-[#27272A]">
+              {reviewQueue.slice(0, 5).map((item) => {
+                const slowRatio =
+                  item.tagAvgMs > 0
+                    ? (item.lastDurationMs / item.tagAvgMs).toFixed(1)
+                    : '1.5';
+                return (
+                  <div
+                    key={item.expression}
+                    className="py-2.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
+                        {item.expression}
+                      </div>
+                      <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
+                        {TAG_CATALOG[item.primaryTag]?.shortLabel ?? item.primaryTag} ·{' '}
+                        {item.reason === 'both'
+                          ? `错题且卡顿 (${slowRatio}×)`
+                          : item.reason === 'wrong'
+                            ? '历史错题'
+                            : `卡顿耗时 (${slowRatio}×均耗)`}
+                      </div>
+                    </div>
+                    <div className="text-xs font-num tabular-nums text-[#52525B] dark:text-[#A1A1AA] shrink-0">
+                      {(item.lastDurationMs / 1000).toFixed(1)}s
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={onStartReviewDrill}
+              className="w-full h-11 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-sm font-medium flex items-center justify-center gap-2 transition-transform active:scale-[0.98]"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>
+                开启专项消灭 ({Math.min(15, reviewQueue.length)} 题)
+              </span>
+            </button>
+          </>
+        )}
       </section>
 
       {/* Tag Mastery Breakdown */}

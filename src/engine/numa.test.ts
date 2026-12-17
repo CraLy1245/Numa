@@ -16,12 +16,15 @@ import {
   extractJsonFromModelOutput,
   parseAndValidateDiagnosis,
   PROVIDER_PRESETS,
+  stripThinkingTags,
 } from './aiService';
 import {
+  buildReviewQuestions,
   computeDailyTrends,
   computePlacementRecommendation,
   computeTagStats,
   computeTodayProgress,
+  extractReviewQueue,
 } from './analytics';
 import { buildSampleDemoData, createBackupPayload, createInitialState, parseBackupPayload } from './storage';
 
@@ -244,4 +247,59 @@ test('analytics computes tag stats, trends, today goal check, and backup round-t
   const restored = parseBackupPayload(JSON.stringify(backup), initial);
   assert.equal(restored.sessions.length, demo.sessions.length);
   assert.equal(restored.aiConfig.providers.deepseek.apiKey, 'sk-secret-local');
+});
+
+test('reasoning-model <think> tags and stray markdown fences are cleanly stripped before JSON parsing', () => {
+  const reasoningOutput = `<think>
+先分析用户的错题数据：
+1. sub_100_borrow 正确率较低 {这里还有干扰花括号}
+2. 需要输出 JSON 格式
+</think>
+
+\`\`\`json
+{
+  "diagnosis_summary": "你的乘法非常稳健，当前重点提升两位数借位减法。",
+  "tips": ["借位减法优先用凑整补差法", "小数除法同步放大 10 倍"],
+  "next_stage": {
+    "stage_name": "借位减法提速",
+    "daily_questions": 25,
+    "target_accuracy": 0.93,
+    "target_avg_ms": 2600,
+    "weights": [
+      { "tag": "sub_100_borrow", "weight": 0.6 },
+      { "tag": "dec_div_exact", "weight": 0.4 }
+    ]
+  }
+}
+\`\`\``;
+
+  const stripped = stripThinkingTags(reasoningOutput);
+  assert.ok(!stripped.includes('<think>'));
+  assert.ok(!stripped.includes('干扰花括号'));
+
+  const parsed = parseAndValidateDiagnosis(reasoningOutput, 'DeepSeek', 'deepseek-reasoner');
+  assert.equal(parsed.next_stage.stage_name, '借位减法提速');
+  assert.equal(parsed.tips.length, 2);
+});
+
+test('extractReviewQueue detects wrong and >1.5x slow questions, and removes mastered items', () => {
+  const demo = buildSampleDemoData();
+  const queue = extractReviewQueue(demo.sessions, {});
+  // Must contain both wrong items (e.g. 73 - 28, 2.4 × 5, 61 - 28) and slow items (>1.5x tag avg, e.g. 91 - 46 or 4.2 × 3)
+  assert.ok(queue.some((item) => item.reason === 'wrong' || item.reason === 'both'));
+  assert.ok(queue.some((item) => item.reason === 'slow'));
+
+  const reviewQuestions = buildReviewQuestions(queue, 15);
+  assert.equal(reviewQuestions.length, Math.min(15, queue.length));
+  assert.equal(reviewQuestions[0].expression, queue[0].expression);
+
+  // Mark the first item as mastered at a newer timestamp -> should disappear from queue
+  const target = queue[0];
+  const resolved = { [target.expression]: target.lastTimestamp + 1000 };
+  const afterElimination = extractReviewQueue(demo.sessions, resolved);
+  assert.ok(!afterElimination.some((item) => item.expression === target.expression));
+  assert.equal(afterElimination.length, queue.length - 1);
+
+  // Default settings has soundFeedback enabled
+  assert.equal(createInitialState().settings.soundFeedback, true);
 });

@@ -2,6 +2,8 @@ import type {
   AIStagePlan,
   AttemptRecord,
   LevelId,
+  Question,
+  ReviewItem,
   SessionRecord,
   TagId,
   TagWeight,
@@ -309,4 +311,111 @@ export function buildDiagnosisPayload(
     typical_mistakes: mistakes,
     slowest_correct: slowCorrect,
   };
+}
+
+/**
+ * Extract deduplicated pending review items from local history:
+ * 1) Any question ever answered wrong.
+ * 2) Any slow ("卡顿") question whose durationMs > tagAvgMs * 1.5 (when tag has >= 2 attempts).
+ * Items mastered later (lastTimestamp <= resolvedReviewMap[expression]) are automatically removed.
+ */
+export function extractReviewQueue(
+  sessions: SessionRecord[],
+  resolvedReviewMap: Record<string, number> = {}
+): ReviewItem[] {
+  const attempts = flattenAttempts(sessions);
+  if (attempts.length === 0) return [];
+
+  // Compute average duration per primaryTag
+  const tagTotals = new Map<TagId, { sumMs: number; count: number }>();
+  for (const a of attempts) {
+    const prev = tagTotals.get(a.primaryTag) ?? { sumMs: 0, count: 0 };
+    prev.sumMs += a.durationMs;
+    prev.count += 1;
+    tagTotals.set(a.primaryTag, prev);
+  }
+
+  const tagAvgMap = new Map<TagId, { avgMs: number; count: number }>();
+  for (const [tag, stat] of tagTotals.entries()) {
+    tagAvgMap.set(tag, {
+      avgMs: stat.count > 0 ? Math.round(stat.sumMs / stat.count) : 0,
+      count: stat.count,
+    });
+  }
+
+  const itemMap = new Map<string, ReviewItem>();
+  // Walk chronologically so latest attempts update timestamps cleanly
+  const sorted = [...attempts].sort((a, b) => a.timestamp - b.timestamp);
+
+  for (const a of sorted) {
+    const tagStat = tagAvgMap.get(a.primaryTag);
+    const avgMs = tagStat?.avgMs ?? a.durationMs;
+    const isWrong = !a.isCorrect;
+    const isSlow =
+      (tagStat?.count ?? 0) >= 2 && avgMs > 0 && a.durationMs > avgMs * 1.5;
+
+    if (!isWrong && !isSlow) continue;
+
+    const resolvedAt = resolvedReviewMap[a.expression] ?? 0;
+    if (a.timestamp <= resolvedAt) continue;
+
+    const existing = itemMap.get(a.expression);
+    if (!existing) {
+      itemMap.set(a.expression, {
+        expression: a.expression,
+        correctAnswer: a.correctAnswer,
+        level: a.level,
+        primaryTag: a.primaryTag,
+        tags: a.tags,
+        reason: isWrong && isSlow ? 'both' : isWrong ? 'wrong' : 'slow',
+        lastTimestamp: a.timestamp,
+        lastDurationMs: a.durationMs,
+        tagAvgMs: avgMs,
+        lastUserInput: isWrong ? a.userInput : undefined,
+      });
+    } else {
+      let nextReason = existing.reason;
+      if ((isWrong && existing.reason === 'slow') || (isSlow && existing.reason === 'wrong') || (isWrong && isSlow)) {
+        nextReason = 'both';
+      }
+      itemMap.set(a.expression, {
+        ...existing,
+        reason: nextReason,
+        lastTimestamp: Math.max(existing.lastTimestamp, a.timestamp),
+        lastDurationMs: Math.max(existing.lastDurationMs, a.durationMs),
+        tagAvgMs: avgMs,
+        lastUserInput: isWrong ? a.userInput : existing.lastUserInput,
+      });
+    }
+  }
+
+  return Array.from(itemMap.values()).sort((a, b) => {
+    // Prioritize wrong/both before slow-only, then highest slowdown ratio, then newest
+    const rank = (r: ReviewItem['reason']) => (r === 'both' ? 3 : r === 'wrong' ? 2 : 1);
+    const diff = rank(b.reason) - rank(a.reason);
+    if (diff !== 0) return diff;
+    const ratioA = a.tagAvgMs > 0 ? a.lastDurationMs / a.tagAvgMs : 1;
+    const ratioB = b.tagAvgMs > 0 ? b.lastDurationMs / b.tagAvgMs : 1;
+    if (Math.abs(ratioB - ratioA) > 0.15) return ratioB - ratioA;
+    return b.lastTimestamp - a.lastTimestamp;
+  });
+}
+
+/**
+ * Convert up to maxCount (default 15) pending ReviewItems into Question objects
+ * for targeted elimination training.
+ */
+export function buildReviewQuestions(
+  queue: ReviewItem[],
+  maxCount = 15
+): Question[] {
+  return queue.slice(0, maxCount).map((item, idx) => ({
+    id: `rev_${Date.now().toString(36)}_${idx}`,
+    expression: item.expression,
+    answer: item.correctAnswer,
+    level: item.level,
+    primaryTag: item.primaryTag,
+    tags: item.tags,
+    hasDecimal: item.expression.includes('.') || item.correctAnswer.includes('.'),
+  }));
 }

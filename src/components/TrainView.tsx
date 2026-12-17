@@ -1,21 +1,36 @@
-import { ChevronRight, Moon, Play, Sun, Target } from 'lucide-react';
-import type { AIStagePlan, LevelId } from '../types/numa';
+import {
+  CheckCircle2,
+  ChevronRight,
+  Flame,
+  Moon,
+  Play,
+  Sun,
+  Target,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type { AIStagePlan, LevelId, ReviewItem } from '../types/numa';
 import { LEVEL_CATALOG } from '../engine/tagCatalog';
 import type { TodayProgress } from '../engine/analytics';
 
 interface TrainViewProps {
   theme: 'light' | 'dark';
   autoJudge: boolean;
+  soundFeedback: boolean;
   defaultQuestionCount: number;
   placementCompleted: boolean;
   estimatedLevel: LevelId;
   currentPlan: AIStagePlan;
   todayProgress: TodayProgress;
+  reviewQueue: ReviewItem[];
+  hasAnyHistory: boolean;
   onToggleTheme: () => void;
+  onToggleSound: () => void;
   onSetAutoJudge: (auto: boolean) => void;
   onSetQuestionCount: (count: number) => void;
   onStartPlacement: () => void;
   onStartPlanDrill: () => void;
+  onStartReviewDrill: () => void;
   onStartLevelDrill: (level: LevelId) => void;
 }
 
@@ -24,16 +39,21 @@ const QUESTION_COUNTS = [10, 15, 20];
 export function TrainView({
   theme,
   autoJudge,
+  soundFeedback,
   defaultQuestionCount,
   placementCompleted,
   estimatedLevel,
   currentPlan,
   todayProgress,
+  reviewQueue,
+  hasAnyHistory,
   onToggleTheme,
+  onToggleSound,
   onSetAutoJudge,
   onSetQuestionCount,
   onStartPlacement,
   onStartPlanDrill,
+  onStartReviewDrill,
   onStartLevelDrill,
 }: TrainViewProps) {
   const dailyPct = Math.min(
@@ -44,8 +64,13 @@ export function TrainView({
     )
   );
 
+  const wrongCount = reviewQueue.filter(
+    (item) => item.reason === 'wrong' || item.reason === 'both'
+  ).length;
+  const slowCount = reviewQueue.filter((item) => item.reason === 'slow').length;
+
   return (
-    <div className="px-5 pt-4 pb-28 space-y-6">
+    <div className="px-5 pt-safe pb-28 space-y-5">
       {/* Minimal Header */}
       <header className="flex items-center justify-between">
         <div>
@@ -59,18 +84,34 @@ export function TrainView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          className="w-11 h-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] flex items-center justify-center text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
-          aria-label={theme === 'dark' ? '切换至浅色模式' : '切换至纯黑深色模式'}
-        >
-          {theme === 'dark' ? (
-            <Sun className="w-[18px] h-[18px]" />
-          ) : (
-            <Moon className="w-[18px] h-[18px]" />
-          )}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleSound}
+            className="w-11 h-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] flex items-center justify-center text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
+            aria-label={soundFeedback ? '关闭按键音效' : '开启按键音效'}
+            title={soundFeedback ? '音效已开启' : '音效已静音'}
+          >
+            {soundFeedback ? (
+              <Volume2 className="w-[18px] h-[18px]" />
+            ) : (
+              <VolumeX className="w-[18px] h-[18px]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            className="w-11 h-11 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] flex items-center justify-center text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
+            aria-label={theme === 'dark' ? '切换至浅色模式' : '切换至纯黑深色模式'}
+          >
+            {theme === 'dark' ? (
+              <Sun className="w-[18px] h-[18px]" />
+            ) : (
+              <Moon className="w-[18px] h-[18px]" />
+            )}
+          </button>
+        </div>
       </header>
 
       {/* Primary Focal Card: Placement Test (if first time) OR Today's Plan */}
@@ -144,6 +185,51 @@ export function TrainView({
               再测摸底
             </button>
           </div>
+        </section>
+      )}
+
+      {/* Mistakes & Slow-Question Elimination Card */}
+      {hasAnyHistory && (
+        <section className="rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] p-4">
+          {reviewQueue.length > 0 ? (
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0">
+                  <Flame className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
+                    错题与卡顿专项复刷
+                  </h2>
+                  <p className="text-xs tabular-nums text-[#71717A] dark:text-[#A1A1AA] mt-0.5 truncate">
+                    待消灭 {reviewQueue.length} 题 · {wrongCount}错 / {slowCount}卡顿
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={onStartReviewDrill}
+                className="h-10 px-3.5 rounded-xl border border-[#18181B] dark:border-[#FAFAFA] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] hover:bg-[#F4F4F5] dark:hover:bg-[#18181B] whitespace-nowrap shrink-0 transition-colors"
+              >
+                去消灭
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#141417] flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
+                <CheckCircle2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                  错题与卡顿已全部清零
+                </h2>
+                <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+                  继续保持节奏，新产生的错题或超时 1.5 倍卡顿题会自动归集于此
+                </p>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
