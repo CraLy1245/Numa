@@ -1,0 +1,6 @@
+{
+  "name": "Numa",
+  "description": "极简个人口算速成训练应用，本地毫秒级高精度出题与多模型 AI 薄弱点诊断规划。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

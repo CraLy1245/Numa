@@ -1,0 +1,247 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Decimal from 'decimal.js';
+import {
+  formatDecimalExact,
+  generateLevelSession,
+  generatePlacementTest,
+  generateQuestionByTag,
+  generateWeightedSession,
+  isAnswerExactMatch,
+  normalizeWeights,
+} from './mathEngine';
+import { ALL_TAG_IDS, TAG_CATALOG } from './tagCatalog';
+import {
+  buildEndpointUrl,
+  extractJsonFromModelOutput,
+  parseAndValidateDiagnosis,
+  PROVIDER_PRESETS,
+} from './aiService';
+import {
+  computeDailyTrends,
+  computePlacementRecommendation,
+  computeTagStats,
+  computeTodayProgress,
+} from './analytics';
+import { buildSampleDemoData, createBackupPayload, createInitialState, parseBackupPayload } from './storage';
+
+/**
+ * Safe expression evaluator for verifying local math engine answers independently using Decimal.js.
+ */
+function evalExpressionExact(expr: string): Decimal {
+  // Handle simple parenthesized (a + b) × c first
+  const parenMatch = expr.match(/^\(([\d.]+)\s*\+\s*([\d.]+)\)\s*×\s*([\d.]+)$/);
+  if (parenMatch) {
+    return new Decimal(parenMatch[1])
+      .plus(parenMatch[2])
+      .mul(parenMatch[3]);
+  }
+  // Handle a × b + c
+  const mulAddMatch = expr.match(/^([\d.]+)\s*×\s*([\d.]+)\s*\+\s*([\d.]+)$/);
+  if (mulAddMatch) {
+    return new Decimal(mulAddMatch[1])
+      .mul(mulAddMatch[2])
+      .plus(mulAddMatch[3]);
+  }
+  // Handle a - b × c
+  const subMulMatch = expr.match(/^([\d.]+)\s*-\s*([\d.]+)\s*×\s*([\d.]+)$/);
+  if (subMulMatch) {
+    return new Decimal(subMulMatch[1]).minus(
+      new Decimal(subMulMatch[2]).mul(subMulMatch[3])
+    );
+  }
+  // Handle single binary operation
+  const binMatch = expr.match(/^([\d.]+)\s*([+\-×÷])\s*([\d.]+)$/);
+  assert.ok(binMatch, `Unexpected expression syntax: ${expr}`);
+  const a = new Decimal(binMatch[1]);
+  const op = binMatch[2];
+  const b = new Decimal(binMatch[3]);
+  if (op === '+') return a.plus(b);
+  if (op === '-') return a.minus(b);
+  if (op === '×') return a.mul(b);
+  return a.div(b);
+}
+
+// Deterministic LCG PRNG for reproducible tests
+function makeSeededRng(seed = 42): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (1664525 * state + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+}
+
+test('all 23 L1-L6 tags produce exact decimal.js-verified answers and proper metadata', () => {
+  const rng = makeSeededRng(12345);
+  for (const tag of ALL_TAG_IDS) {
+    for (let i = 0; i < 40; i += 1) {
+      const q = generateQuestionByTag(tag, rng);
+      const expected = evalExpressionExact(q.expression);
+      assert.equal(
+        q.answer,
+        formatDecimalExact(expected),
+        `Tag ${tag} mismatch for "${q.expression}": got ${q.answer}, expected ${formatDecimalExact(expected)}`
+      );
+      assert.equal(q.primaryTag, tag);
+      assert.equal(q.level, TAG_CATALOG[tag].level);
+      assert.ok(q.tags.includes(tag));
+      assert.ok(expected.greaterThanOrEqualTo(0), `Negative answer for ${q.expression}`);
+    }
+  }
+});
+
+test('L1/L2 carry and borrow invariants hold strictly', () => {
+  const rng = makeSeededRng(99);
+  for (let i = 0; i < 60; i += 1) {
+    const qCarry20 = generateQuestionByTag('add_20_carry', rng);
+    const [a1, b1] = qCarry20.expression.split(' + ').map(Number);
+    assert.ok((a1 % 10) + (b1 % 10) >= 10, `add_20_carry must carry: ${qCarry20.expression}`);
+
+    const qBorrow20 = generateQuestionByTag('sub_20_borrow', rng);
+    const [a2, b2] = qBorrow20.expression.split(' - ').map(Number);
+    assert.ok(a2 % 10 < b2, `sub_20_borrow must borrow: ${qBorrow20.expression}`);
+
+    const qBorrow100 = generateQuestionByTag('sub_100_borrow', rng);
+    const [a3, b3] = qBorrow100.expression.split(' - ').map(Number);
+    assert.ok(a3 % 10 < b3 % 10 && a3 > b3, `sub_100_borrow must borrow: ${qBorrow100.expression}`);
+
+    const qNoBorrow100 = generateQuestionByTag('sub_100_no_borrow', rng);
+    const [a4, b4] = qNoBorrow100.expression.split(' - ').map(Number);
+    assert.ok(a4 % 10 >= b4 % 10 && a4 > b4, `sub_100_no_borrow must not borrow: ${qNoBorrow100.expression}`);
+  }
+});
+
+test('L5 decimal division always produces finite exact decimals via reverse generation', () => {
+  const rng = makeSeededRng(777);
+  for (let i = 0; i < 100; i += 1) {
+    const q = generateQuestionByTag('dec_div_exact', rng);
+    const [dividendStr, divisorStr] = q.expression.split(' ÷ ');
+    const check = new Decimal(q.answer).mul(divisorStr);
+    assert.equal(formatDecimalExact(check), dividendStr);
+    // Finite decimal <= 2 decimal places
+    const frac = q.answer.split('.')[1] ?? '';
+    assert.ok(frac.length <= 2, `Expected finite decimal quotient, got ${q.answer}`);
+  }
+});
+
+test('isAnswerExactMatch handles exact decimal equivalence and auto-judge guards', () => {
+  assert.equal(isAnswerExactMatch('6.5', '6.5', 'auto'), true);
+  assert.equal(isAnswerExactMatch('6.', '6', 'auto'), false);
+  assert.equal(isAnswerExactMatch('6.50', '6.5', 'manual'), true);
+  assert.equal(isAnswerExactMatch('0.7', '0.7', 'auto'), true);
+  assert.equal(isAnswerExactMatch('.7', '0.7', 'auto'), true);
+  assert.equal(isAnswerExactMatch('1', '12', 'auto'), false);
+  assert.equal(isAnswerExactMatch('', '5', 'manual'), false);
+  assert.equal(isAnswerExactMatch('abc', '5', 'manual'), false);
+});
+
+test('generatePlacementTest outputs 20 stepped questions spanning L1 through L6', () => {
+  const questions = generatePlacementTest(makeSeededRng(2026));
+  assert.equal(questions.length, 20);
+  const levels = new Set(questions.map((q) => q.level));
+  assert.deepEqual([...levels], ['L1', 'L2', 'L3', 'L4', 'L5', 'L6']);
+});
+
+test('generateWeightedSession respects weights and avoids consecutive duplicates', () => {
+  const rng = makeSeededRng(314);
+  const weights = normalizeWeights([
+    { tag: 'sub_100_borrow', weight: 0.7 },
+    { tag: 'dec_div_exact', weight: 0.3 },
+  ]);
+  const sum = weights.reduce((acc, w) => acc + w.weight, 0);
+  assert.ok(Math.abs(sum - 1) < 1e-3);
+
+  const qs = generateWeightedSession(weights, 50, rng);
+  assert.equal(qs.length, 50);
+  for (let i = 1; i < qs.length; i += 1) {
+    assert.notEqual(qs[i].expression, qs[i - 1].expression);
+  }
+  const borrowCount = qs.filter((q) => q.primaryTag === 'sub_100_borrow').length;
+  assert.ok(borrowCount > 20 && borrowCount < 48);
+});
+
+test('generateLevelSession only emits tags from the selected level', () => {
+  const qs = generateLevelSession('L5', 20, makeSeededRng(88));
+  assert.equal(qs.length, 20);
+  for (const q of qs) {
+    assert.equal(q.level, 'L5');
+  }
+});
+
+test('AI JSON extractor parses fenced Markdown, prose-wrapped JSON, and normalizes weights to 1', () => {
+  const fenced = `好的，这是你的口算诊断：
+\`\`\`json
+{
+  "diagnosis_summary": "你的表内乘法很快，但两位数借位减法容易忘退1。",
+  "tips": ["用凑整补差法替代逐位退位", "小数乘法先算整数再数小数位"],
+  "next_stage": {
+    "stage_name": "借位减法攻坚",
+    "daily_questions": 30,
+    "target_accuracy": 95,
+    "target_avg_ms": 2800,
+    "weights": [
+      { "tag": "sub_100_borrow", "weight": 6 },
+      { "tag": "dec_mul_int", "weight": 4 },
+      { "tag": "nonexistent_tag", "weight": 2 }
+    ]
+  }
+}
+\`\`\`
+加油！`;
+
+  const parsed = parseAndValidateDiagnosis(fenced, 'DeepSeek', 'deepseek-chat');
+  assert.equal(parsed.next_stage.stage_name, '借位减法攻坚');
+  assert.equal(parsed.next_stage.target_accuracy, 0.95);
+  assert.equal(parsed.next_stage.weights.length, 2);
+  const weightSum = parsed.next_stage.weights.reduce((s, w) => s + w.weight, 0);
+  assert.ok(Math.abs(weightSum - 1) < 1e-3);
+  assert.equal(parsed.next_stage.weights[0].tag, 'sub_100_borrow');
+  assert.equal(parsed.next_stage.weights[0].weight, 0.6);
+
+  assert.throws(() => extractJsonFromModelOutput('not valid json at all'));
+});
+
+test('AI provider presets include all 8 vendors and buildEndpointUrl normalizes slashes', () => {
+  assert.equal(PROVIDER_PRESETS.length, 8);
+  assert.equal(
+    buildEndpointUrl('https://generativelanguage.googleapis.com/v1beta/openai/'),
+    'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'
+  );
+  assert.equal(
+    buildEndpointUrl('https://api.deepseek.com'),
+    'https://api.deepseek.com/chat/completions'
+  );
+  assert.equal(
+    buildEndpointUrl('https://api.example.com/v1/chat/completions'),
+    'https://api.example.com/v1/chat/completions'
+  );
+});
+
+test('analytics computes tag stats, trends, today goal check, and backup round-trip cleanly', () => {
+  const demo = buildSampleDemoData();
+  const records = demo.sessions.flatMap((s) => s.records);
+  const tagStats = computeTagStats(records);
+  assert.ok(tagStats.length >= 5);
+  // Weakest tags sorted first
+  assert.ok(tagStats[0].weaknessScore >= tagStats[tagStats.length - 1].weaknessScore);
+
+  const trends = computeDailyTrends(demo.sessions);
+  assert.equal(trends.length, 3);
+
+  const placement = computePlacementRecommendation(demo.sessions[0].records);
+  assert.ok(placement.recommendedPlan.weights.length >= 2);
+
+  const today = computeTodayProgress(demo.sessions, demo.currentPlan, demo.sessions[2].finishedAt);
+  assert.equal(today.completedQuestions, demo.sessions[2].totalQuestions);
+
+  // Backup export & import preserves data without leaking keys by default
+  const initial = createInitialState();
+  initial.aiConfig.providers.deepseek.apiKey = 'sk-secret-local';
+  const stateWithDemo = { ...initial, ...demo };
+  const backup = createBackupPayload(stateWithDemo, false);
+  assert.equal(backup.data.aiConfig?.providers.deepseek.apiKey, '');
+
+  const restored = parseBackupPayload(JSON.stringify(backup), initial);
+  assert.equal(restored.sessions.length, demo.sessions.length);
+  assert.equal(restored.aiConfig.providers.deepseek.apiKey, 'sk-secret-local');
+});
