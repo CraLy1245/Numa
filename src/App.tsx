@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
 import type {
   AppSettings,
   CoachMessage,
+  DiagnosisScope,
   LevelId,
   NumaState,
   PlanSubTab,
@@ -61,13 +62,15 @@ import { PlanView } from './components/PlanView';
 import { StatsView } from './components/StatsView';
 import { SettingsView } from './components/SettingsView';
 
+const TAB_ORDER: TabId[] = ['train', 'plan', 'stats', 'settings'];
+
 export default function App() {
   const [state, setState] = useState<NumaState>(() => loadNumaState());
   const hadLocalAtBootRef = useRef(hasLocalStorageState());
   const [storageReady, setStorageReady] = useState(() => hadLocalAtBootRef.current);
   const [activeTab, setActiveTab] = useState<TabId>('train');
-  const [visitedTabs, setVisitedTabs] = useState<TabId[]>(['train']);
   const [planSubTab, setPlanSubTab] = useState<PlanSubTab>('stage');
+  const [diagnosisScope, setDiagnosisScope] = useState<DiagnosisScope>('single');
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('general');
   const [coachSelectedTag, setCoachSelectedTag] = useState<TagId>(() => {
     const initialRecs = computeRecommendedFocusTags(
@@ -175,12 +178,6 @@ export default function App() {
       saveNumaState(state);
     }
   }, [state, storageReady]);
-
-  useEffect(() => {
-    setVisitedTabs((prev) =>
-      prev.includes(activeTab) ? prev : [...prev, activeTab]
-    );
-  }, [activeTab]);
 
   const coachRecInfo = useMemo(
     () =>
@@ -461,79 +458,97 @@ export default function App() {
       }
     }, []);
 
-  const handleRunDiagnosis = useCallback(async (overwriteLatest = false) => {
-    if (diagnosisInFlightRef.current) return;
-    const snap = stateRef.current;
-    const eligibility = computeDiagnosisEligibility(
-      snap.sessions,
-      snap.diagnoses[0] ?? null
-    );
-    if (!overwriteLatest && !eligibility.canGenerateNew) {
-      setDiagnosisError(eligibility.hint);
-      return;
-    }
-
-    diagnosisInFlightRef.current = true;
-    setDiagnosisLoading(true);
-    setDiagnosisError(null);
-    setDiagnosisNotice(null);
-    const activeProviderAtStart = snap.aiConfig.activeProvider;
-
-    try {
-      const result = await requestAIDiagnosis(
-        snap.aiConfig,
+  const handleRunDiagnosis = useCallback(
+    async (scope: DiagnosisScope = 'single', overwriteLatest = false) => {
+      if (diagnosisInFlightRef.current) return;
+      const snap = stateRef.current;
+      const eligibility = computeDiagnosisEligibility(
         snap.sessions,
-        snap.currentPlan
+        snap.diagnoses,
+        scope
       );
+      if (!overwriteLatest && !eligibility.canGenerateNew) {
+        setDiagnosisError(eligibility.hint);
+        return;
+      }
 
-      setState((prev) => {
-        const nextDiagnoses =
-          overwriteLatest && prev.diagnoses.length > 0
-            ? [result, ...prev.diagnoses.slice(1)]
-            : [result, ...prev.diagnoses];
-        const prevCfg = prev.aiConfig.providers[activeProviderAtStart];
-        return {
-          ...prev,
-          currentPlan: result.next_stage,
-          diagnoses: nextDiagnoses,
-          coachRecommendations: undefined,
-          aiConfig: {
-            ...prev.aiConfig,
-            providers: {
-              ...prev.aiConfig.providers,
-              [activeProviderAtStart]: {
-                ...prevCfg,
-                lastVerified: {
-                  ok: true,
-                  testedAt: Date.now(),
-                  model: prevCfg.model.trim() || result.model,
-                  resolvedModel: result.resolvedModel,
-                  latencyMs: result.latencyMs,
+      diagnosisInFlightRef.current = true;
+      setDiagnosisLoading(true);
+      setDiagnosisError(null);
+      setDiagnosisNotice(null);
+      const activeProviderAtStart = snap.aiConfig.activeProvider;
+
+      try {
+        const result = await requestAIDiagnosis(
+          snap.aiConfig,
+          snap.sessions,
+          snap.currentPlan,
+          scope
+        );
+
+        setState((prev) => {
+          let nextDiagnoses: typeof prev.diagnoses;
+          if (overwriteLatest && prev.diagnoses.length > 0) {
+            const replaceIdx = prev.diagnoses.findIndex(
+              (d) => (d.scope ?? 'summary') === scope
+            );
+            nextDiagnoses =
+              replaceIdx >= 0
+                ? [result, ...prev.diagnoses.filter((_, idx) => idx !== replaceIdx)]
+                : [result, ...prev.diagnoses];
+          } else {
+            nextDiagnoses = [result, ...prev.diagnoses];
+          }
+          const prevCfg = prev.aiConfig.providers[activeProviderAtStart];
+          return {
+            ...prev,
+            currentPlan: result.next_stage,
+            diagnoses: nextDiagnoses,
+            coachRecommendations: undefined,
+            aiConfig: {
+              ...prev.aiConfig,
+              providers: {
+                ...prev.aiConfig.providers,
+                [activeProviderAtStart]: {
+                  ...prevCfg,
+                  lastVerified: {
+                    ok: true,
+                    testedAt: Date.now(),
+                    model: prevCfg.model.trim() || result.model,
+                    resolvedModel: result.resolvedModel,
+                    latencyMs: result.latencyMs,
+                  },
                 },
               },
             },
-          },
-        };
-      });
-      hasManualCoachTagRef.current = false;
+          };
+        });
+        hasManualCoachTagRef.current = false;
 
-      const modelLabel = result.resolvedModel ?? result.model;
-      const latencyLabel =
-        typeof result.latencyMs === 'number' ? ` · ${result.latencyMs}ms` : '';
-      setDiagnosisNotice(
-        `${overwriteLatest ? '已覆盖重算诊断档案' : '新阶段 AI 诊断已就绪'}（${modelLabel}${latencyLabel}）`
-      );
-    } catch (err) {
-      setDiagnosisError(
-        err instanceof Error
-          ? err.message
-          : 'AI 诊断请求失败，请检查网络或配置'
-      );
-    } finally {
-      diagnosisInFlightRef.current = false;
-      setDiagnosisLoading(false);
-    }
-  }, []);
+        const scopeLabel = scope === 'single' ? '单次分析' : '全部复盘';
+        const modelLabel = result.resolvedModel ?? result.model;
+        const latencyLabel =
+          typeof result.latencyMs === 'number' ? ` · ${result.latencyMs}ms` : '';
+        const tokenLabel =
+          typeof result.totalTokens === 'number' && result.totalTokens > 0
+            ? ` · ${result.totalTokens} tok`
+            : '';
+        setDiagnosisNotice(
+          `${overwriteLatest ? `已覆盖重算${scopeLabel}` : `新${scopeLabel}已就绪`}（${modelLabel}${latencyLabel}${tokenLabel}）`
+        );
+      } catch (err) {
+        setDiagnosisError(
+          err instanceof Error
+            ? err.message
+            : 'AI 诊断请求失败，请检查网络或配置'
+        );
+      } finally {
+        diagnosisInFlightRef.current = false;
+        setDiagnosisLoading(false);
+      }
+    },
+    []
+  );
 
   const handleOpenSettings = useCallback(
     (subTab: SettingsSubTab = 'general') => {
@@ -778,6 +793,7 @@ export default function App() {
             onGoToPlanDiagnosis={() => {
               saveActiveDrillDraft(null);
               setActiveDrill(null);
+              setDiagnosisScope('single');
               setPlanSubTab('diagnosis');
               setActiveTab('plan');
             }}
@@ -832,128 +848,143 @@ export default function App() {
               )}
 
             <main className="relative z-10 flex-1 min-h-0 overflow-hidden">
-              {visitedTabs.includes('train') && (
-                <div
-                  className="numa-tab-panel flex flex-col"
-                  data-state={activeTab === 'train' ? 'active' : 'inactive'}
-                  aria-hidden={activeTab !== 'train'}
-                >
-                  <TrainView
-                    theme={state.settings.theme}
-                    defaultQuestionCount={state.settings.defaultQuestionCount}
-                    placementCompleted={state.placementCompleted}
-                    estimatedLevel={state.estimatedLevel}
-                    currentPlan={state.currentPlan}
-                    todayProgress={todayProgress}
-                    reviewQueue={reviewQueue}
-                    hasAnyHistory={state.sessions.length > 0}
-                    onToggleTheme={() =>
-                      updateSettings({
-                        theme:
-                          state.settings.theme === 'dark' ? 'light' : 'dark',
-                      })
-                    }
-                    onSetQuestionCount={(defaultQuestionCount) =>
-                      updateSettings({ defaultQuestionCount })
-                    }
-                    onStartPlacement={handleStartPlacement}
-                    onStartPlanDrill={handleStartPlanDrill}
-                    onStartReviewDrill={handleStartReviewDrill}
-                    onStartLevelDrill={handleStartLevelDrill}
-                  />
-                </div>
-              )}
+              <div
+                className="numa-tab-panel flex flex-col"
+                data-state={
+                  TAB_ORDER.indexOf('train') === TAB_ORDER.indexOf(activeTab)
+                    ? 'active'
+                    : 'before'
+                }
+                aria-hidden={activeTab !== 'train'}
+              >
+                <TrainView
+                  theme={state.settings.theme}
+                  defaultQuestionCount={state.settings.defaultQuestionCount}
+                  placementCompleted={state.placementCompleted}
+                  estimatedLevel={state.estimatedLevel}
+                  currentPlan={state.currentPlan}
+                  todayProgress={todayProgress}
+                  reviewQueue={reviewQueue}
+                  hasAnyHistory={state.sessions.length > 0}
+                  onToggleTheme={() =>
+                    updateSettings({
+                      theme:
+                        state.settings.theme === 'dark' ? 'light' : 'dark',
+                    })
+                  }
+                  onSetQuestionCount={(defaultQuestionCount) =>
+                    updateSettings({ defaultQuestionCount })
+                  }
+                  onStartPlacement={handleStartPlacement}
+                  onStartPlanDrill={handleStartPlanDrill}
+                  onStartReviewDrill={handleStartReviewDrill}
+                  onStartLevelDrill={handleStartLevelDrill}
+                />
+              </div>
 
-              {visitedTabs.includes('plan') && (
-                <div
-                  className="numa-tab-panel flex flex-col"
-                  data-state={activeTab === 'plan' ? 'active' : 'inactive'}
-                  aria-hidden={activeTab !== 'plan'}
-                >
-                  <PlanView
-                    currentPlan={state.currentPlan}
-                    diagnoses={state.diagnoses}
-                    sessions={state.sessions}
-                    aiConfig={state.aiConfig}
-                    todayProgress={todayProgress}
-                    diagnosisLoading={diagnosisLoading}
-                    diagnosisError={diagnosisError}
-                    diagnosisNotice={diagnosisNotice}
-                    verifyingModel={verifyingModel}
-                    activeSubTab={planSubTab}
-                    onChangeSubTab={setPlanSubTab}
-                    coachSelectedTag={coachSelectedTag}
-                    onSelectCoachTag={handleSelectCoachTag}
-                    coachRecommendationsInfo={coachRecInfo}
-                    coachRecLoading={coachRecLoading}
-                    onRefreshCoachRecommendations={
-                      handleRefreshCoachRecommendations
-                    }
-                    lessons={state.lessons ?? []}
-                    coachLoading={coachLoading}
-                    coachReplying={coachReplying}
-                    coachError={coachError}
-                    onGenerateLesson={handleGenerateLesson}
-                    onSendCoachFollowUp={handleCoachFollowUp}
-                    onStartTagDrill={(tag, count) =>
-                      handleStartWeakTagsDrill([tag], count)
-                    }
-                    onStartPlacement={handleStartPlacement}
-                    onStartPlanDrill={handleStartPlanDrill}
-                    onRunDiagnosis={handleRunDiagnosis}
-                    onVerifyCurrentModel={handleVerifyCurrentModel}
-                    onDismissNotice={() => {
-                      setDiagnosisNotice(null);
-                      setDiagnosisError(null);
-                    }}
-                    onChangeThinkingMode={handleChangeThinkingMode}
-                    onOpenSettings={() => handleOpenSettings('ai')}
-                  />
-                </div>
-              )}
+              <div
+                className="numa-tab-panel flex flex-col"
+                data-state={
+                  activeTab === 'plan'
+                    ? 'active'
+                    : TAB_ORDER.indexOf('plan') < TAB_ORDER.indexOf(activeTab)
+                      ? 'before'
+                      : 'after'
+                }
+                aria-hidden={activeTab !== 'plan'}
+              >
+                <PlanView
+                  currentPlan={state.currentPlan}
+                  diagnoses={state.diagnoses}
+                  sessions={state.sessions}
+                  aiConfig={state.aiConfig}
+                  todayProgress={todayProgress}
+                  diagnosisScope={diagnosisScope}
+                  onChangeDiagnosisScope={setDiagnosisScope}
+                  diagnosisLoading={diagnosisLoading}
+                  diagnosisError={diagnosisError}
+                  diagnosisNotice={diagnosisNotice}
+                  verifyingModel={verifyingModel}
+                  activeSubTab={planSubTab}
+                  onChangeSubTab={setPlanSubTab}
+                  coachSelectedTag={coachSelectedTag}
+                  onSelectCoachTag={handleSelectCoachTag}
+                  coachRecommendationsInfo={coachRecInfo}
+                  coachRecLoading={coachRecLoading}
+                  onRefreshCoachRecommendations={
+                    handleRefreshCoachRecommendations
+                  }
+                  lessons={state.lessons ?? []}
+                  coachLoading={coachLoading}
+                  coachReplying={coachReplying}
+                  coachError={coachError}
+                  onGenerateLesson={handleGenerateLesson}
+                  onSendCoachFollowUp={handleCoachFollowUp}
+                  onStartTagDrill={(tag, count) =>
+                    handleStartWeakTagsDrill([tag], count)
+                  }
+                  onStartPlacement={handleStartPlacement}
+                  onStartPlanDrill={handleStartPlanDrill}
+                  onRunDiagnosis={handleRunDiagnosis}
+                  onVerifyCurrentModel={handleVerifyCurrentModel}
+                  onDismissNotice={() => {
+                    setDiagnosisNotice(null);
+                    setDiagnosisError(null);
+                  }}
+                  onChangeThinkingMode={handleChangeThinkingMode}
+                  onOpenSettings={() => handleOpenSettings('ai')}
+                />
+              </div>
 
-              {visitedTabs.includes('stats') && (
-                <div
-                  className="numa-tab-panel flex flex-col"
-                  data-state={activeTab === 'stats' ? 'active' : 'inactive'}
-                  aria-hidden={activeTab !== 'stats'}
-                >
-                  <StatsView
-                    sessions={state.sessions}
-                    estimatedLevel={state.estimatedLevel}
-                    theme={state.settings.theme}
-                    reviewQueue={reviewQueue}
-                    onStartPlacement={handleStartPlacement}
-                    onStartReviewDrill={handleStartReviewDrill}
-                    onStartWeakTagsDrill={handleStartWeakTagsDrill}
-                    onOpenCoachForTag={handleOpenCoachForTag}
-                    onLoadDemoData={handleLoadDemoData}
-                  />
-                </div>
-              )}
+              <div
+                className="numa-tab-panel flex flex-col"
+                data-state={
+                  activeTab === 'stats'
+                    ? 'active'
+                    : TAB_ORDER.indexOf('stats') < TAB_ORDER.indexOf(activeTab)
+                      ? 'before'
+                      : 'after'
+                }
+                aria-hidden={activeTab !== 'stats'}
+              >
+                <StatsView
+                  sessions={state.sessions}
+                  estimatedLevel={state.estimatedLevel}
+                  theme={state.settings.theme}
+                  reviewQueue={reviewQueue}
+                  onStartPlacement={handleStartPlacement}
+                  onStartReviewDrill={handleStartReviewDrill}
+                  onStartWeakTagsDrill={handleStartWeakTagsDrill}
+                  onOpenCoachForTag={handleOpenCoachForTag}
+                  onLoadDemoData={handleLoadDemoData}
+                />
+              </div>
 
-              {visitedTabs.includes('settings') && (
-                <div
-                  className="numa-tab-panel flex flex-col"
-                  data-state={activeTab === 'settings' ? 'active' : 'inactive'}
-                  aria-hidden={activeTab !== 'settings'}
-                >
-                  <SettingsView
-                    settings={state.settings}
-                    aiConfig={state.aiConfig}
-                    sessionCount={state.sessions.length}
-                    activeSubTab={settingsSubTab}
-                    onChangeSubTab={setSettingsSubTab}
-                    onUpdateSettings={updateSettings}
-                    onSelectProvider={handleSelectProvider}
-                    onUpdateProviderConfig={handleUpdateProviderConfig}
-                    onExportBackup={handleExportBackup}
-                    onImportBackup={handleImportBackup}
-                    onResetAllData={handleResetAllData}
-                    onFactoryReset={handleFactoryReset}
-                  />
-                </div>
-              )}
+              <div
+                className="numa-tab-panel flex flex-col"
+                data-state={
+                  TAB_ORDER.indexOf('settings') === TAB_ORDER.indexOf(activeTab)
+                    ? 'active'
+                    : 'after'
+                }
+                aria-hidden={activeTab !== 'settings'}
+              >
+                <SettingsView
+                  settings={state.settings}
+                  aiConfig={state.aiConfig}
+                  sessionCount={state.sessions.length}
+                  isVisible={activeTab === 'settings'}
+                  activeSubTab={settingsSubTab}
+                  onChangeSubTab={setSettingsSubTab}
+                  onUpdateSettings={updateSettings}
+                  onSelectProvider={handleSelectProvider}
+                  onUpdateProviderConfig={handleUpdateProviderConfig}
+                  onExportBackup={handleExportBackup}
+                  onImportBackup={handleImportBackup}
+                  onResetAllData={handleResetAllData}
+                  onFactoryReset={handleFactoryReset}
+                />
+              </div>
             </main>
 
             <BottomNav

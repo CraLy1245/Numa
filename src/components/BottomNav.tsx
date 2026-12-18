@@ -35,15 +35,15 @@ export function BottomNav({
         {/* Sliding capsule & top cobalt accent bar */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-0 flex flex-col items-center justify-center"
+          className="pointer-events-none absolute inset-y-0 left-0 flex flex-col items-center justify-center will-change-transform"
           style={{
             width: '25%',
             transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
-            transition: 'transform 260ms var(--ease-spring)',
+            transition: 'transform 340ms var(--ease-dock-spring)',
           }}
         >
           <span className="numa-nav-beam absolute top-0" />
-          <div className="w-[76%] h-[46px] rounded-xl bg-[#09090B]/[0.055] dark:bg-white/[0.085] border border-black/[0.04] dark:border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]" />
+          <div className="w-[76%] h-[46px] rounded-xl bg-[#09090B]/[0.055] dark:bg-white/[0.085] border border-black/[0.04] dark:border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-transform duration-200" />
         </div>
 
         {TABS.map((tab) => {
@@ -58,7 +58,7 @@ export function BottomNav({
               className="relative z-10 flex flex-col items-center justify-center min-h-[48px] group focus-visible:outline-none"
             >
               <span
-                className={`flex flex-col items-center justify-center gap-1 transition-[color,transform] duration-150 ease-out group-active:scale-[0.94] ${
+                className={`flex flex-col items-center justify-center gap-1 transition-[color,transform] duration-200 ease-out group-active:scale-[0.92] ${
                   isActive
                     ? 'text-[#09090B] dark:text-[#FAFAFA]'
                     : 'text-[#8E8E98] dark:text-[#71717A] group-hover:text-[#3F3F46] dark:group-hover:text-[#A1A1AA]'
@@ -66,8 +66,10 @@ export function BottomNav({
               >
                 <span className="relative inline-flex items-center justify-center">
                   <Icon
-                    className={`w-[18px] h-[18px] transition-colors duration-150 ${
-                      isActive ? 'text-[#2563EB] dark:text-[#60A5FA]' : ''
+                    className={`w-[18px] h-[18px] transition-[color,transform] duration-250 [transition-timing-function:var(--ease-dock)] ${
+                      isActive
+                        ? 'text-[#2563EB] dark:text-[#60A5FA] -translate-y-[1.5px] scale-[1.08]'
+                        : 'translate-y-0 scale-100'
                     }`}
                     strokeWidth={isActive ? 2.2 : 1.75}
                   />

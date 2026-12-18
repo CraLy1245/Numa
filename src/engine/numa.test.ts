@@ -20,6 +20,8 @@ import {
   buildGeminiThinkingConfig,
   buildModelsUrl,
   buildOpenAIThinkingParams,
+  describeThinkingBehavior,
+  estimateDiagnosisPromptTokens,
   extractGeminiResponseContent,
   extractJsonFromModelOutput,
   extractOpenAIResponseContent,
@@ -34,11 +36,13 @@ import {
   parseOpenAIModelsResponse,
   PROVIDER_PRESETS,
   resolveEffectiveThinkingMode,
+  resolveMaxOutputTokens,
   resolveTaskThinkingMode,
   setActiveNetworkProxy,
   stripThinkingTags,
 } from './aiService';
 import {
+  buildCompressedDiagnosisPayload,
   buildReviewQuestions,
   classifyErrorPattern,
   computeDailyTrends,
@@ -49,6 +53,7 @@ import {
   computeRecommendedFocusTags,
   computeTagStats,
   computeTodayProgress,
+  estimateTokenCount,
   extractReviewQueue,
   formatInputPathTrace,
   getWinsorizedDurationMs,
@@ -419,8 +424,13 @@ test('buildOpenAIThinkingParams maps DeepSeek low/high/max, Qwen, GLM, Kimi, Dou
     'deepseek-flash'
   );
   assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-flash', 'auto'), {
-    thinking: { type: 'enabled' },
-    reasoning_effort: 'low',
+    thinking: { type: 'disabled' },
+  });
+  assert.deepEqual(buildOpenAIThinkingParams('custom', 'deepseek-flash', 'auto'), {
+    thinking: { type: 'disabled' },
+  });
+  assert.deepEqual(buildOpenAIThinkingParams('siliconflow', 'deepseek-ai/DeepSeek-V4', 'auto'), {
+    enable_thinking: false,
   });
   assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-flash', 'off'), {
     thinking: { type: 'disabled' },
@@ -497,6 +507,10 @@ test('getThinkingOptionsForModel and resolveEffectiveThinkingMode adapt tiers dy
     'off'
   );
   assert.equal(
+    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'recommend'),
+    'off'
+  );
+  assert.equal(
     resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'chat'),
     'off'
   );
@@ -506,8 +520,30 @@ test('getThinkingOptionsForModel and resolveEffectiveThinkingMode adapt tiers dy
   );
   assert.equal(
     resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'diagnosis'),
+    'off'
+  );
+  assert.equal(
+    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'diagnosis_single'),
+    'off'
+  );
+  assert.equal(
+    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'diagnosis_summary'),
+    'off'
+  );
+  assert.equal(
+    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'low', '', 'diagnosis_single'),
     'low'
   );
+  assert.equal(
+    describeThinkingBehavior('deepseek', 'deepseek-flash', 'auto').badge,
+    '默认 · 省流关闭'
+  );
+  assert.equal(resolveMaxOutputTokens('test', 'off', false), 32);
+  assert.equal(resolveMaxOutputTokens('recommend', 'off', false), 512);
+  assert.equal(resolveMaxOutputTokens('lesson', 'off', false), 768);
+  assert.equal(resolveMaxOutputTokens('diagnosis_single', 'off', false), 1100);
+  assert.equal(resolveMaxOutputTokens('diagnosis_summary', 'off', false), 1400);
+  assert.equal(resolveMaxOutputTokens('diagnosis_single', 'low', true), 2048);
 
   const g25FlashOpts = getThinkingOptionsForModel(
     'gemini',
@@ -570,25 +606,43 @@ test('extractGeminiResponseContent, extractOpenAIResponseContent, and parseAndVa
         },
       },
     ],
-    usageMetadata: { thoughtsTokenCount: 342 },
+    usageMetadata: {
+      thoughtsTokenCount: 342,
+      promptTokenCount: 680,
+      candidatesTokenCount: 310,
+      totalTokenCount: 1332,
+    },
   };
   const extracted = extractGeminiResponseContent(payload);
   assert.equal(extracted.thoughtTokens, 342);
+  assert.equal(extracted.promptTokens, 680);
+  assert.equal(extracted.completionTokens, 310);
+  assert.equal(extracted.totalTokens, 1332);
   assert.equal(extracted.finishReason, 'STOP');
   assert.equal(extracted.resolvedModel, 'gemini-2.5-flash-001');
   assert.ok(!extracted.text.includes('Internal reasoning'));
   const diag = parseAndValidateDiagnosis(extracted.text, 'Gemini', 'gemini-2.5-flash', {
+    scope: 'single',
+    sourceSessionId: 's_latest',
     thinkingMode: 'medium',
     thoughtTokens: extracted.thoughtTokens,
+    promptTokens: extracted.promptTokens,
+    completionTokens: extracted.completionTokens,
+    totalTokens: extracted.totalTokens,
     resolvedModel: extracted.resolvedModel,
     latencyMs: 845,
-    sourceSessionCount: 3,
+    sourceSessionCount: 1,
   });
+  assert.equal(diag.scope, 'single');
+  assert.equal(diag.sourceSessionId, 's_latest');
   assert.equal(diag.thinkingMode, 'medium');
   assert.equal(diag.thoughtTokens, 342);
+  assert.equal(diag.promptTokens, 680);
+  assert.equal(diag.completionTokens, 310);
+  assert.equal(diag.totalTokens, 1332);
   assert.equal(diag.resolvedModel, 'gemini-2.5-flash-001');
   assert.equal(diag.latencyMs, 845);
-  assert.equal(diag.sourceSessionCount, 3);
+  assert.equal(diag.sourceSessionCount, 1);
 
   const openaiExtracted = extractOpenAIResponseContent({
     model: 'deepseek-flash-202607',
@@ -598,10 +652,18 @@ test('extractGeminiResponseContent, extractOpenAIResponseContent, and parseAndVa
         message: { content: 'OK' },
       },
     ],
-    usage: { completion_tokens_details: { reasoning_tokens: 18 } },
+    usage: {
+      prompt_tokens: 512,
+      completion_tokens: 240,
+      total_tokens: 752,
+      completion_tokens_details: { reasoning_tokens: 18 },
+    },
   });
   assert.equal(openaiExtracted.resolvedModel, 'deepseek-flash-202607');
   assert.equal(openaiExtracted.thoughtTokens, 18);
+  assert.equal(openaiExtracted.promptTokens, 512);
+  assert.equal(openaiExtracted.completionTokens, 240);
+  assert.equal(openaiExtracted.totalTokens, 752);
 });
 
 test('mapHttpError surfaces Karing VPN geo-block troubleshooting for unsupported regions', () => {
@@ -1171,6 +1233,135 @@ test('upgraded analytics and diagnosis algorithms calibrate latency, detect prer
   assert.equal(coachRecs.items[0].tag, 'dec_mul_int');
 });
 
+test('buildCompressedDiagnosisPayload keeps 50-session retrospective bounded under 1000 tokens and isolates single-session scope', () => {
+  const demo = buildSampleDemoData();
+  const baseRecords = demo.sessions.flatMap((s) => s.records);
+  const template20 = Array.from({ length: 20 }, (_, i) => {
+    const src = baseRecords[i % baseRecords.length];
+    return { ...src };
+  });
 
+  const baseTime = Date.now() - 50 * 86_400_000;
+  const manySessions = Array.from({ length: 50 }, (_, sIdx) => {
+    const startedAt = baseTime + sIdx * 86_400_000;
+    const finishedAt = startedAt + 65_000;
+    const recs = template20.map((r, rIdx) => {
+      const ts = startedAt + rIdx * 3_000;
+      const isCorrect = sIdx >= 35 ? rIdx % 10 !== 0 : rIdx % 5 !== 0;
+      return {
+        ...r,
+        id: `rec_${sIdx}_${rIdx}`,
+        questionId: `q_${sIdx}_${rIdx}`,
+        isCorrect,
+        userInput: isCorrect ? r.correctAnswer : '99',
+        durationMs: Math.max(900, (r.durationMs || 2200) - sIdx * 12),
+        timestamp: ts,
+      };
+    });
+    return {
+      ...demo.sessions[0],
+      id: `sess_${sIdx}`,
+      startedAt,
+      finishedAt,
+      totalQuestions: recs.length,
+      correctCount: recs.filter((x) => x.isCorrect).length,
+      accuracy: recs.filter((x) => x.isCorrect).length / recs.length,
+      avgMs: Math.round(recs.reduce((sum, x) => sum + x.durationMs, 0) / recs.length),
+      records: recs,
+    };
+  });
 
+  const singleCompressed = buildCompressedDiagnosisPayload(
+    manySessions,
+    DEFAULT_PLAN,
+    'single'
+  );
+  assert.equal(singleCompressed.scope, 'single');
+  assert.equal(singleCompressed.sessionsAnalyzed, 1);
+  assert.equal(singleCompressed.sessionId, 'sess_49');
+  assert.equal(singleCompressed.totalQuestions, 20);
+  const singlePayload = singleCompressed.payload as {
+    m: string;
+    s: { d?: { pn: number } };
+  };
+  assert.equal(singlePayload.m, 's');
+  assert.equal(singlePayload.s.d?.pn, 49);
+  const singlePayloadTok = estimateTokenCount(JSON.stringify(singlePayload));
+  assert.ok(singlePayloadTok < 650, `single payload too large: ${singlePayloadTok}`);
 
+  const summaryCompressed = buildCompressedDiagnosisPayload(
+    manySessions,
+    DEFAULT_PLAN,
+    'summary'
+  );
+  assert.equal(summaryCompressed.scope, 'summary');
+  assert.equal(summaryCompressed.sessionsAnalyzed, 50);
+  assert.equal(summaryCompressed.totalQuestions, 1000);
+  const summaryPayload = summaryCompressed.payload as {
+    m: string;
+    ep: Array<{ k: string; sc: number; q: number }>;
+    tg: unknown[];
+  };
+  assert.equal(summaryPayload.m, 'sum');
+  assert.equal(summaryPayload.ep.length, 3);
+  assert.deepEqual(
+    summaryPayload.ep.map((e) => e.k),
+    ['early', 'mid', 'recent']
+  );
+  assert.ok(summaryPayload.tg.length <= 7);
+  const summaryPayloadTok = estimateTokenCount(JSON.stringify(summaryPayload));
+  assert.ok(summaryPayloadTok < 1000, `summary payload exceeded 1000 tokens: ${summaryPayloadTok}`);
+
+  const singleEst = estimateDiagnosisPromptTokens(manySessions, DEFAULT_PLAN, 'single');
+  const summaryEst = estimateDiagnosisPromptTokens(manySessions, DEFAULT_PLAN, 'summary');
+  assert.ok(singleEst.estimatedInputTokens < summaryEst.estimatedInputTokens);
+  assert.ok(
+    summaryEst.estimatedInputTokens < 1900,
+    `summary total input too large: ${summaryEst.estimatedInputTokens}`
+  );
+});
+
+test('computeDiagnosisEligibility tracks single vs summary diagnosis scopes independently', () => {
+  const demo = buildSampleDemoData();
+  const s1 = { ...demo.sessions[0], id: 'sess_1', startedAt: 1000, finishedAt: 2000 };
+  const s2 = { ...demo.sessions[0], id: 'sess_2', startedAt: 3000, finishedAt: 4000 };
+  const baseDiag = demo.diagnoses[0];
+
+  const singleDiagForS1 = {
+    ...baseDiag,
+    id: 'diag_s1',
+    scope: 'single' as const,
+    sourceSessionId: 'sess_1',
+    sourceSessionCount: 1,
+    sourceLastSessionAt: 2000,
+    createdAt: 2100,
+  };
+
+  // Single scope sees s2 is not yet diagnosed; summary scope still has no summary diagnosis
+  const singleNext = computeDiagnosisEligibility([s1, s2], [singleDiagForS1], 'single');
+  assert.equal(singleNext.canGenerateNew, true);
+  assert.equal(singleNext.targetSessionId, 'sess_2');
+
+  const summaryFirst = computeDiagnosisEligibility([s1, s2], [singleDiagForS1], 'summary');
+  assert.equal(summaryFirst.canGenerateNew, true);
+  assert.equal(summaryFirst.reason, 'first_diagnosis');
+
+  // Once s2 has a single diagnosis, single requires new session or overwrite, while summary remains available
+  const singleDiagForS2 = {
+    ...baseDiag,
+    id: 'diag_s2',
+    scope: 'single' as const,
+    sourceSessionId: 'sess_2',
+    sourceSessionCount: 1,
+    sourceLastSessionAt: 4000,
+    createdAt: 4100,
+  };
+  const singleDone = computeDiagnosisEligibility([s1, s2], [singleDiagForS2, singleDiagForS1], 'single');
+  assert.equal(singleDone.canGenerateNew, false);
+  assert.equal(singleDone.canOverwrite, true);
+  assert.equal(singleDone.reason, 'no_new_practice');
+
+  const summaryStillPending = computeDiagnosisEligibility([s1, s2], [singleDiagForS2, singleDiagForS1], 'summary');
+  assert.equal(summaryStillPending.canGenerateNew, true);
+  assert.equal(summaryStillPending.reason, 'first_diagnosis');
+});

@@ -160,9 +160,13 @@ export interface CoachRecommendationState {
   items: CoachTagRecommendation[];
 }
 
+export type DiagnosisScope = 'single' | 'summary';
+
 export interface AIDiagnosisResult {
   id: string;
   createdAt: number;
+  scope?: DiagnosisScope;
+  sourceSessionId?: string;
   diagnosis_summary: string;
   habit_analysis?: string;
   multi_session_review?: string;
@@ -179,6 +183,9 @@ export interface AIDiagnosisResult {
   sourceLastSessionAt?: number;
   thinkingMode?: ThinkingMode;
   thoughtTokens?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
 }
 
 export interface TechniqueExample {
@@ -203,6 +210,9 @@ export interface AITechniqueLesson {
   model: string;
   resolvedModel?: string;
   latencyMs?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
   core_method: string;
   why_it_happens: string;
   walkthrough: TechniqueExample[];

@@ -196,6 +196,21 @@ export function sanitizeLessons(val: unknown): AITechniqueLesson[] {
       ...(typeof rec.latencyMs === 'number' && Number.isFinite(rec.latencyMs)
         ? { latencyMs: rec.latencyMs }
         : {}),
+      ...(typeof rec.promptTokens === 'number' &&
+      Number.isFinite(rec.promptTokens) &&
+      rec.promptTokens > 0
+        ? { promptTokens: rec.promptTokens }
+        : {}),
+      ...(typeof rec.completionTokens === 'number' &&
+      Number.isFinite(rec.completionTokens) &&
+      rec.completionTokens > 0
+        ? { completionTokens: rec.completionTokens }
+        : {}),
+      ...(typeof rec.totalTokens === 'number' &&
+      Number.isFinite(rec.totalTokens) &&
+      rec.totalTokens > 0
+        ? { totalTokens: rec.totalTokens }
+        : {}),
       core_method: rec.core_method,
       why_it_happens:
         typeof rec.why_it_happens === 'string' ? rec.why_it_happens : '',
@@ -910,6 +925,7 @@ export function buildSampleDemoData(): Pick<
       {
         id: 'demo_diag_1',
         createdAt: now - day * 1,
+        scope: 'summary',
         diagnosis_summary:
           '你的表内乘除与 20 以内加减已经非常稳健，反应均在 2 秒以内。当前最主要的提速空间在「100 以内借位减法」（偶发十位忘退 1，且耗时偏高）以及「小数乘整数」的小数点定位。集中强化这两项 3~5 天即可显著跃升。',
         habit_analysis:

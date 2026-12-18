@@ -5,6 +5,7 @@ import type {
   AttemptRecord,
   CoachRecommendationState,
   CoachTagRecommendation,
+  DiagnosisScope,
   ErrorPatternId,
   LevelId,
   Question,
@@ -75,6 +76,32 @@ export const ERROR_PATTERN_LABELS: Record<ErrorPatternId, string> = {
   incomplete_input: '未输完/直接跳过',
   other_calc_error: '分步运算偏差',
 };
+
+export const ERROR_PATTERN_SHORT_CODES: Record<ErrorPatternId, string> = {
+  carry_borrow_10: 'cb10',
+  ones_digit_slip: 'ones',
+  decimal_shift: 'dec',
+  digit_transposition: 'swap',
+  incomplete_input: 'inc',
+  other_calc_error: 'calc',
+};
+
+export function estimateTokenCount(text: string): number {
+  if (!text) return 0;
+  let cjkCount = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3000 && code <= 0x303f) ||
+      (code >= 0xff00 && code <= 0xffef)
+    ) {
+      cjkCount += 1;
+    }
+  }
+  const otherCount = text.length - cjkCount;
+  return Math.max(1, Math.ceil(cjkCount * 1.35 + otherCount * 0.32));
+}
 
 function percentile(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
@@ -197,6 +224,29 @@ export function formatInputPathTrace(
     return `${attempt.userInput || '(跳过)'}${suffix}`;
   }
   return `${tokens.join(' → ')}${suffix}`;
+}
+
+export function formatCompactAttemptRecord(rec: AttemptRecord): string {
+  const dur = `${(Math.max(0, rec.durationMs) / 1000).toFixed(1)}s`;
+  const fk =
+    typeof rec.firstKeyMs === 'number' && Number.isFinite(rec.firstKeyMs)
+      ? `|fk${(Math.max(0, rec.firstKeyMs) / 1000).toFixed(1)}`
+      : '';
+  const del =
+    typeof rec.backspaceCount === 'number' && rec.backspaceCount > 0
+      ? `|del${rec.backspaceCount}`
+      : '';
+
+  if (rec.isCorrect) {
+    return `${rec.primaryTag}|${rec.expression}=${rec.correctAnswer}|${dur}${fk}${del}`;
+  }
+
+  const pattern =
+    rec.errorPattern ??
+    classifyErrorPattern(rec.userInput, rec.correctAnswer, rec.expression);
+  const code = ERROR_PATTERN_SHORT_CODES[pattern] ?? 'calc';
+  const input = rec.userInput.trim() || '_';
+  return `${rec.primaryTag}|${rec.expression}=${rec.correctAnswer}≠${input}|${dur}${fk}${del}|${code}`;
 }
 
 export interface TagPerformance {
@@ -1563,6 +1613,393 @@ export function buildDiagnosisPayload(
   };
 }
 
+export interface CompressedDiagnosisPayloadResult {
+  scope: DiagnosisScope;
+  sessionId?: string;
+  sessionsAnalyzed: number;
+  totalQuestions: number;
+  overallAvgMs: number;
+  payload: Record<string, unknown>;
+}
+
+const STYLE_SHORT_CODES: Record<MultiSessionReview['speedAccuracyStyle'], string> = {
+  impulsive: 'imp',
+  hesitant: 'hes',
+  steady: 'bal',
+};
+
+function dedupCompactMistakes(
+  records: AttemptRecord[],
+  limit = 5
+): string[] {
+  const seenCluster = new Set<string>();
+  const chosen: AttemptRecord[] = [];
+  const extras: AttemptRecord[] = [];
+  const wrong = records.filter((r) => !r.isCorrect);
+
+  for (let i = wrong.length - 1; i >= 0; i -= 1) {
+    const r = wrong[i];
+    const pat =
+      r.errorPattern ??
+      classifyErrorPattern(r.userInput, r.correctAnswer, r.expression);
+    const key = `${r.primaryTag}::${pat}`;
+    if (!seenCluster.has(key)) {
+      seenCluster.add(key);
+      chosen.push(r);
+      if (chosen.length >= limit) break;
+    } else {
+      extras.push(r);
+    }
+  }
+  while (chosen.length < limit && extras.length > 0) {
+    const item = extras.shift();
+    if (item) chosen.push(item);
+  }
+  return chosen.map(formatCompactAttemptRecord);
+}
+
+function pickSlowExemplars(records: AttemptRecord[], limit = 2): string[] {
+  return records
+    .filter((r) => r.isCorrect)
+    .map((r) => {
+      const expected = getExpectedMsForTag(r.primaryTag);
+      const eff = getWinsorizedDurationMs(r.durationMs, r.primaryTag);
+      const hesBoost =
+        r.selfCorrected ||
+        (r.backspaceCount ?? 0) > 0 ||
+        (r.clearCount ?? 0) > 0
+          ? 0.65
+          : 0;
+      return { r, score: eff / expected + hesBoost };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((x) => formatCompactAttemptRecord(x.r));
+}
+
+function summarizeEpochBucket(
+  key: 'early' | 'mid' | 'recent',
+  bucket: SessionRecord[]
+) {
+  const recs = flattenAttempts(bucket);
+  const rev = computeMultiSessionReview(bucket);
+  const acc =
+    recs.length > 0
+      ? Math.round(
+          (recs.filter((r) => r.isCorrect).length / recs.length) * 100
+        )
+      : 0;
+  const sr =
+    recs.length > 0
+      ? Number(
+          (
+            recs.reduce(
+              (sum, r) =>
+                sum +
+                getWinsorizedDurationMs(r.durationMs, r.primaryTag) /
+                  getExpectedMsForTag(r.primaryTag),
+              0
+            ) / recs.length
+          ).toFixed(2)
+        )
+      : 1;
+  return {
+    k: key,
+    sc: bucket.length,
+    q: recs.length,
+    a: acc,
+    sr,
+    p50: rev.p50Ms,
+    p90: rev.p90Ms,
+    br: rev.backspaceRatePct,
+  };
+}
+
+/**
+ * Token-optimized dual-mode diagnosis payload builder:
+ * - 'single' (default): analyzes only the latest practice session plus a tiny 3-number delta vs prior history.
+ * - 'summary': compresses ALL historical sessions into O(1) bounded epochs, level mastery matrix, and Top-K tags.
+ */
+export function buildCompressedDiagnosisPayload(
+  sessions: SessionRecord[],
+  currentPlan: AIStagePlan,
+  scope: DiagnosisScope = 'single'
+): CompressedDiagnosisPayloadResult {
+  const sorted = [...sessions].sort(
+    (a, b) => (a.finishedAt || a.startedAt) - (b.finishedAt || b.startedAt)
+  );
+  const compactPlan = {
+    stg: currentPlan.stage_name,
+    dq: currentPlan.daily_questions,
+    ta: currentPlan.target_accuracy,
+    tm: currentPlan.target_avg_ms,
+    w: currentPlan.weights
+      .slice(0, 5)
+      .map((w) => `${w.tag}:${Math.round(w.weight * 100)}`),
+  };
+
+  if (sorted.length === 0) {
+    return {
+      scope,
+      sessionsAnalyzed: 0,
+      totalQuestions: 0,
+      overallAvgMs: currentPlan.target_avg_ms,
+      payload: { m: scope === 'single' ? 's' : 'sum', pl: compactPlan },
+    };
+  }
+
+  if (scope === 'single') {
+    const latest = sorted[sorted.length - 1];
+    const records = latest.records;
+    const totalQ = records.length;
+    const correctQ = records.filter((r) => r.isCorrect).length;
+    const accPct = totalQ > 0 ? Math.round((correctQ / totalQ) * 100) : 0;
+    const overallAvgMs =
+      totalQ > 0
+        ? Math.round(
+            records.reduce(
+              (acc, r) => acc + getWinsorizedDurationMs(r.durationMs, r.primaryTag),
+              0
+            ) / totalQ
+          )
+        : latest.avgMs;
+    const speedRatio =
+      totalQ > 0
+        ? Number(
+            (
+              records.reduce(
+                (acc, r) =>
+                  acc +
+                  getWinsorizedDurationMs(r.durationMs, r.primaryTag) /
+                    getExpectedMsForTag(r.primaryTag),
+                0
+              ) / totalQ
+            ).toFixed(2)
+          )
+        : 1;
+
+    const latestReview = computeMultiSessionReview([latest]);
+    const latestTags = computeTagStats(records);
+    const baseline = computeDiagnosticBaseline([latest], currentPlan);
+
+    let deltaVsPrior:
+      | { pn: number; da: number; dsr: number }
+      | undefined;
+    if (sorted.length >= 2) {
+      const priorSessions = sorted.slice(0, -1);
+      const priorRecords = flattenAttempts(priorSessions);
+      if (priorRecords.length > 0) {
+        const priorAcc = Math.round(
+          (priorRecords.filter((r) => r.isCorrect).length / priorRecords.length) *
+            100
+        );
+        const priorSr =
+          priorRecords.reduce(
+            (sum, r) =>
+              sum +
+              getWinsorizedDurationMs(r.durationMs, r.primaryTag) /
+                getExpectedMsForTag(r.primaryTag),
+            0
+          ) / priorRecords.length;
+        deltaVsPrior = {
+          pn: priorSessions.length,
+          da: accPct - priorAcc,
+          dsr: Number((speedRatio - priorSr).toFixed(2)),
+        };
+      }
+    }
+
+    return {
+      scope: 'single',
+      sessionId: latest.id,
+      sessionsAnalyzed: 1,
+      totalQuestions: totalQ,
+      overallAvgMs,
+      payload: {
+        m: 's',
+        s: {
+          mode: latest.mode,
+          stg: latest.stageName,
+          q: totalQ,
+          a: totalQ > 0 ? Number((correctQ / totalQ).toFixed(3)) : 0,
+          ms: overallAvgMs,
+          sr: speedRatio,
+          p50: latestReview.p50Ms,
+          p90: latestReview.p90Ms,
+          ...(deltaVsPrior ? { d: deltaVsPrior } : {}),
+        },
+        hb: {
+          st: STYLE_SHORT_CODES[latestReview.speedAccuracyStyle],
+          fk: latestReview.avgFirstKeyMs,
+          tp: latestReview.avgTypingMs,
+          br: latestReview.backspaceRatePct,
+          sc: latestReview.selfCorrectedCount,
+          fat: latestReview.fatigueAccuracyDeltaPct,
+        },
+        tg: latestTags.slice(0, 6).map((t) => ({
+          t: t.tag,
+          n: t.total,
+          a: Number(t.accuracy.toFixed(2)),
+          ms: t.avgMs,
+          sr: t.speedRatio,
+          h: Number(t.hesitationRate.toFixed(2)),
+          ...(t.dominantErrorPattern
+            ? { e: ERROR_PATTERN_SHORT_CODES[t.dominantErrorPattern] }
+            : {}),
+        })),
+        err: latestReview.errorBreakdown
+          .slice(0, 3)
+          .map(
+            (e) =>
+              `${ERROR_PATTERN_SHORT_CODES[e.pattern] ?? e.pattern}:${e.sharePct}%`
+          ),
+        bad: dedupCompactMistakes(records, 5),
+        slow: pickSlowExemplars(records, 2),
+        pl: compactPlan,
+        bs: {
+          bn: baseline.prerequisiteBottlenecks
+            .slice(0, 2)
+            .map((b) => `${b.prereqTag}->${b.targetTag}`),
+          zpd: {
+            fl: baseline.zpdFrontier.focusLevel,
+            sl: baseline.zpdFrontier.stretchLevel,
+            adv: baseline.zpdFrontier.readyForAdvance,
+          },
+          rec: baseline.candidateFocusTags
+            .slice(0, 3)
+            .map((c) => `${c.tag}:${c.priority}`),
+        },
+      },
+    };
+  }
+
+  // Full-history compressed summary mode (O(1) bounded size regardless of session count)
+  const allAttempts = flattenAttempts(sorted);
+  const totalQ = allAttempts.length;
+  const correctQ = allAttempts.filter((r) => r.isCorrect).length;
+  const overallAvgMs =
+    totalQ > 0
+      ? Math.round(
+          allAttempts.reduce(
+            (acc, r) => acc + getWinsorizedDurationMs(r.durationMs, r.primaryTag),
+            0
+          ) / totalQ
+        )
+      : 0;
+
+  const multiReview = computeMultiSessionReview(sorted);
+  const allTagStats = computeTagStats(allAttempts);
+  const baseline = computeDiagnosticBaseline(sorted, currentPlan);
+
+  const epochs = (() => {
+    if (sorted.length === 1) {
+      return [summarizeEpochBucket('recent', sorted)];
+    }
+    if (sorted.length <= 5) {
+      const mid = Math.max(1, Math.floor(sorted.length / 2));
+      return [
+        summarizeEpochBucket('early', sorted.slice(0, mid)),
+        summarizeEpochBucket('recent', sorted.slice(mid)),
+      ];
+    }
+    const c1 = Math.max(1, Math.floor(sorted.length / 3));
+    const c2 = Math.max(c1 + 1, Math.floor((sorted.length * 2) / 3));
+    return [
+      summarizeEpochBucket('early', sorted.slice(0, c1)),
+      summarizeEpochBucket('mid', sorted.slice(c1, c2)),
+      summarizeEpochBucket('recent', sorted.slice(c2)),
+    ];
+  })();
+
+  const weakTags = allTagStats.slice(0, 5);
+  const anchorTags = allTagStats
+    .slice(5)
+    .sort((a, b) => b.masteryScore - a.masteryScore)
+    .slice(0, 2);
+  const salientTags = [...weakTags, ...anchorTags];
+
+  const recentWindowRecords = flattenAttempts(sorted.slice(-10));
+  const bad = dedupCompactMistakes(
+    recentWindowRecords.length > 0 ? recentWindowRecords : allAttempts,
+    5
+  );
+  const slow = pickSlowExemplars(
+    recentWindowRecords.length > 0 ? recentWindowRecords : allAttempts,
+    2
+  );
+
+  return {
+    scope: 'summary',
+    sessionsAnalyzed: sorted.length,
+    totalQuestions: totalQ,
+    overallAvgMs,
+    payload: {
+      m: 'sum',
+      ov: {
+        sc: sorted.length,
+        q: totalQ,
+        a: totalQ > 0 ? Number((correctQ / totalQ).toFixed(3)) : 0,
+        ms: overallAvgMs,
+        p50: multiReview.p50Ms,
+        p90: multiReview.p90Ms,
+        dsrPct: multiReview.normalizedSpeedDeltaPct,
+      },
+      ep: epochs,
+      lv: baseline.levelMastery
+        .filter((l) => l.total > 0)
+        .map(
+          (l) =>
+            `${l.level}:${l.status[0].toUpperCase()}(${l.accuracyPct}%,${l.avgSpeedRatio}x)`
+        ),
+      hb: {
+        st: STYLE_SHORT_CODES[multiReview.speedAccuracyStyle],
+        fk: multiReview.avgFirstKeyMs,
+        tp: multiReview.avgTypingMs,
+        br: multiReview.backspaceRatePct,
+        sc: multiReview.selfCorrectedCount,
+        fat: multiReview.fatigueAccuracyDeltaPct,
+      },
+      tg: salientTags.map((t) => ({
+        t: t.tag,
+        n: t.total,
+        a: Number(t.accuracy.toFixed(2)),
+        ra: Number(t.recentAccuracy.toFixed(2)),
+        sr: t.speedRatio,
+        m: t.masteryScore,
+        tr: t.trend[0],
+        ...(t.dominantErrorPattern
+          ? { e: ERROR_PATTERN_SHORT_CODES[t.dominantErrorPattern] }
+          : {}),
+      })),
+      err: multiReview.errorBreakdown
+        .slice(0, 3)
+        .map(
+          (e) =>
+            `${ERROR_PATTERN_SHORT_CODES[e.pattern] ?? e.pattern}:${e.sharePct}%`
+        ),
+      bad,
+      slow,
+      pl: compactPlan,
+      bs: {
+        bn: baseline.prerequisiteBottlenecks
+          .slice(0, 3)
+          .map((b) => `${b.prereqTag}->${b.targetTag}`),
+        zpd: {
+          fl: baseline.zpdFrontier.focusLevel,
+          sl: baseline.zpdFrontier.stretchLevel,
+          adv: baseline.zpdFrontier.readyForAdvance,
+        },
+        rec: baseline.candidateFocusTags
+          .slice(0, 3)
+          .map((c) => `${c.tag}:${c.priority}`),
+        bw: baseline.baselineWeights
+          .slice(0, 5)
+          .map((w) => `${w.tag}:${Math.round(w.weight * 100)}`),
+      },
+    },
+  };
+}
+
 /**
  * Extract deduplicated pending review items from local history using median latency
  * per tag (mean if <3 samples) and spaced-repetition priority scoring.
@@ -1723,6 +2160,9 @@ export interface DiagnosisEligibility {
   canGenerateNew: boolean;
   canOverwrite: boolean;
   reason: 'no_sessions' | 'first_diagnosis' | 'has_new_practice' | 'no_new_practice';
+  scope: DiagnosisScope;
+  targetSessionId?: string;
+  targetSessionQuestions?: number;
   newSessionsCount: number;
   newQuestionsCount: number;
   totalSessions: number;
@@ -1733,48 +2173,154 @@ export interface DiagnosisEligibility {
 
 export function computeDiagnosisEligibility(
   sessions: SessionRecord[],
-  latestDiagnosis: AIDiagnosisResult | null
+  diagnosisInput: AIDiagnosisResult | AIDiagnosisResult[] | null,
+  scope: DiagnosisScope = 'summary'
 ): DiagnosisEligibility {
   const totalSessions = sessions.length;
   const totalQuestions = sessions.reduce(
     (sum, s) => sum + (s.totalQuestions || s.records.length || 0),
     0
   );
-  const latestSessionAt = sessions.reduce(
-    (max, s) => Math.max(max, s.finishedAt || s.startedAt || 0),
-    0
-  );
 
-  if (totalSessions === 0) {
+  let latestSession: SessionRecord | null = null;
+  let latestSessionAt = 0;
+  for (const s of sessions) {
+    const ts = s.finishedAt || s.startedAt || 0;
+    if (!latestSession || ts >= latestSessionAt) {
+      latestSession = s;
+      latestSessionAt = ts;
+    }
+  }
+
+  const latestQuestions = latestSession
+    ? latestSession.totalQuestions || latestSession.records.length || 0
+    : 0;
+
+  if (totalSessions === 0 || !latestSession) {
     return {
       canGenerateNew: false,
       canOverwrite: false,
       reason: 'no_sessions',
+      scope,
       newSessionsCount: 0,
       newQuestionsCount: 0,
       totalSessions: 0,
       totalQuestions: 0,
       latestSessionAt: 0,
-      hint: '尚未完成任何训练或测评。请先完成至少 1 组心算练习，再生成 AI 深度诊断。',
+      hint: '尚未完成任何训练或测评。请先完成至少 1 组心算练习，再生成 AI 分析。',
     };
   }
 
-  if (!latestDiagnosis) {
+  const historyList = Array.isArray(diagnosisInput)
+    ? diagnosisInput
+    : diagnosisInput
+      ? [diagnosisInput]
+      : [];
+
+  const matchingLatest =
+    historyList
+      .filter((d) =>
+        scope === 'single'
+          ? d.scope === 'single'
+          : (d.scope ?? 'summary') === 'summary'
+      )
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0] ?? null;
+
+  if (scope === 'single') {
+    if (!matchingLatest) {
+      return {
+        canGenerateNew: true,
+        canOverwrite: false,
+        reason: 'first_diagnosis',
+        scope,
+        targetSessionId: latestSession.id,
+        targetSessionQuestions: latestQuestions,
+        newSessionsCount: 1,
+        newQuestionsCount: latestQuestions,
+        totalSessions,
+        totalQuestions,
+        latestSessionAt,
+        hint: `最近 1 组练习已完成（${latestQuestions} 题），可生成低消耗单次练习精诊。`,
+      };
+    }
+
+    const baselineTime =
+      matchingLatest.sourceLastSessionAt ?? matchingLatest.createdAt;
+    const isSameSession =
+      Boolean(matchingLatest.sourceSessionId) &&
+      matchingLatest.sourceSessionId === latestSession.id;
+    const hasNewerTimestamp = latestSessionAt > baselineTime;
+    const newSessions = sessions.filter(
+      (s) =>
+        (s.finishedAt || s.startedAt || 0) > baselineTime &&
+        s.id !== matchingLatest.sourceSessionId
+    );
+
+    const hasUnanalyzedLatest =
+      matchingLatest.sourceSessionId
+        ? !isSameSession
+        : hasNewerTimestamp ||
+          (typeof matchingLatest.sourceSessionCount === 'number' &&
+            totalSessions > matchingLatest.sourceSessionCount);
+
+    if (hasUnanalyzedLatest) {
+      const count = newSessions.length > 0 ? newSessions.length : 1;
+      const qs =
+        newSessions.length > 0
+          ? newSessions.reduce(
+              (sum, s) => sum + (s.totalQuestions || s.records.length || 0),
+              0
+            )
+          : latestQuestions;
+      return {
+        canGenerateNew: true,
+        canOverwrite: false,
+        reason: 'has_new_practice',
+        scope,
+        targetSessionId: latestSession.id,
+        targetSessionQuestions: latestQuestions,
+        newSessionsCount: count,
+        newQuestionsCount: qs,
+        totalSessions,
+        totalQuestions,
+        latestSessionAt,
+        hint: `最近一组新练习尚未分析（本组 ${latestQuestions} 题），将仅压缩上传本组与精简基线变化。`,
+      };
+    }
+
+    return {
+      canGenerateNew: false,
+      canOverwrite: true,
+      reason: 'no_new_practice',
+      scope,
+      targetSessionId: latestSession.id,
+      targetSessionQuestions: latestQuestions,
+      newSessionsCount: 0,
+      newQuestionsCount: 0,
+      totalSessions,
+      totalQuestions,
+      latestSessionAt,
+      hint: '最近一组练习已完成单次分析；完成下一组练习后可生成新档案，或使用“覆盖重算”刷新本组分析。',
+    };
+  }
+
+  if (!matchingLatest) {
     return {
       canGenerateNew: true,
       canOverwrite: false,
       reason: 'first_diagnosis',
+      scope,
       newSessionsCount: totalSessions,
       newQuestionsCount: totalQuestions,
       totalSessions,
       totalQuestions,
       latestSessionAt,
-      hint: `已累计 ${totalSessions} 组练习（${totalQuestions} 题），可生成首份 AI 深度诊断档案。`,
+      hint: `已累计 ${totalSessions} 组练习（${totalQuestions} 题），将通过分期压缩生成全周期总结复盘档案。`,
     };
   }
 
   const baselineTime =
-    latestDiagnosis.sourceLastSessionAt ?? latestDiagnosis.createdAt;
+    matchingLatest.sourceLastSessionAt ?? matchingLatest.createdAt;
   const newSessions = sessions.filter(
     (s) => (s.finishedAt || s.startedAt || 0) > baselineTime
   );
@@ -1787,14 +2333,14 @@ export function computeDiagnosisEligibility(
 
   if (
     newSessionsCount === 0 &&
-    typeof latestDiagnosis.sourceSessionCount === 'number' &&
-    totalSessions > latestDiagnosis.sourceSessionCount
+    typeof matchingLatest.sourceSessionCount === 'number' &&
+    totalSessions > matchingLatest.sourceSessionCount
   ) {
-    newSessionsCount = totalSessions - latestDiagnosis.sourceSessionCount;
-    if (typeof latestDiagnosis.sourceTotalQuestions === 'number') {
+    newSessionsCount = totalSessions - matchingLatest.sourceSessionCount;
+    if (typeof matchingLatest.sourceTotalQuestions === 'number') {
       newQuestionsCount = Math.max(
         0,
-        totalQuestions - latestDiagnosis.sourceTotalQuestions
+        totalQuestions - matchingLatest.sourceTotalQuestions
       );
     }
   }
@@ -1804,14 +2350,15 @@ export function computeDiagnosisEligibility(
       canGenerateNew: true,
       canOverwrite: false,
       reason: 'has_new_practice',
+      scope,
       newSessionsCount,
       newQuestionsCount,
       totalSessions,
       totalQuestions,
       latestSessionAt,
-      hint: `上次诊断后新增 ${newSessionsCount} 组练习${
+      hint: `上次全部复盘后新增 ${newSessionsCount} 组练习${
         newQuestionsCount > 0 ? `（${newQuestionsCount} 题）` : ''
-      }，可生成新一期阶段诊断。`,
+      }，可生成新一期压缩总结复盘。`,
     };
   }
 
@@ -1819,12 +2366,12 @@ export function computeDiagnosisEligibility(
     canGenerateNew: false,
     canOverwrite: true,
     reason: 'no_new_practice',
+    scope,
     newSessionsCount: 0,
     newQuestionsCount: 0,
     totalSessions,
     totalQuestions,
     latestSessionAt,
-    hint: '自上次诊断后尚无新的训练记录，为避免生成重复档案已暂停新建；完成新练习即可再次归档，或使用“覆盖重算”刷新当前档案。',
+    hint: '自上次全部复盘后尚无新的训练记录；完成新练习后可再次归档，或使用“覆盖重算”刷新总结。',
   };
 }
-

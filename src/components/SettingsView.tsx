@@ -53,6 +53,7 @@ interface SettingsViewProps {
   settings: AppSettings;
   aiConfig: AIConfig;
   sessionCount: number;
+  isVisible?: boolean;
   activeSubTab: SettingsSubTab;
   onChangeSubTab: (tab: SettingsSubTab) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
@@ -73,6 +74,7 @@ export function SettingsView({
   settings,
   aiConfig,
   sessionCount,
+  isVisible = true,
   activeSubTab,
   onChangeSubTab,
   onUpdateSettings,
@@ -237,6 +239,7 @@ export function SettingsView({
   }, []);
 
   useEffect(() => {
+    if (!isVisible) return;
     const trimmedKey = activeCfg.apiKey.trim();
     if (
       activeId === 'doubao' ||
@@ -261,7 +264,7 @@ export function SettingsView({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [activeId, activeCfg.apiKey, effectiveBaseUrl, runModelFetch]);
+  }, [activeId, activeCfg.apiKey, effectiveBaseUrl, isVisible, runModelFetch]);
 
   const handleSelectProvider = (id: ProviderPresetId) => {
     manualAbortRef.current?.abort();
@@ -355,7 +358,7 @@ export function SettingsView({
   };
 
   const appVersion =
-    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.2';
+    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.3';
 
   const aiTabDot =
     activeCfg.lastVerified && activeCfg.lastVerified.model === activeModel

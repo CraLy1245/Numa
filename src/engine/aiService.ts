@@ -6,6 +6,7 @@ import type {
   CoachMessage,
   CoachRecommendationState,
   CoachTagRecommendation,
+  DiagnosisScope,
   FetchedModelInfo,
   NetworkProxySettings,
   ProviderConfig,
@@ -19,13 +20,12 @@ import type {
 import { ALL_TAG_IDS, TAG_CATALOG } from './tagCatalog';
 import { normalizeWeights } from './mathEngine';
 import {
-  buildDiagnosisPayload,
-  classifyErrorPattern,
+  buildCompressedDiagnosisPayload,
   computeDiagnosticBaseline,
   computeTagStats,
-  ERROR_PATTERN_LABELS,
+  estimateTokenCount,
   flattenAttempts,
-  formatInputPathTrace,
+  formatCompactAttemptRecord,
   TAG_EXPECTED_MS,
 } from './analytics';
 import { getTechniqueGuide } from './techniques';
@@ -73,7 +73,7 @@ export const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     defaultBaseUrl: 'https://api.deepseek.com',
     defaultModel: 'deepseek-flash',
     modelPlaceholder: 'deepseek-flash',
-    hint: '高性价比中文推理模型（deepseek-flash / deepseek-v4-pro），默认自动使用低额度思考（low），可选关闭 / 低 / 高',
+    hint: '高性价比中文模型（deepseek-flash / deepseek-v4-pro），默认自动关闭思考以节省额度，可按需切为低 / 高思考',
   },
   {
     id: 'qwen',
@@ -395,11 +395,20 @@ export function resolveEffectiveThinkingMode(
   return options[0]?.value ?? 'auto';
 }
 
-export type AITaskKind = 'diagnosis' | 'lesson' | 'chat' | 'quick' | 'test';
+export type AITaskKind =
+  | 'diagnosis_single'
+  | 'diagnosis_summary'
+  | 'diagnosis'
+  | 'lesson'
+  | 'recommend'
+  | 'chat'
+  | 'quick'
+  | 'test';
 
 /**
  * Cap or disable thinking depth by task complexity so lightweight calls
- * (connection tests, quick recommendations, Q&A, lessons) do not waste reasoning quota.
+ * (connection tests, quick recommendations, Q&A, lessons) and DeepSeek auto mode
+ * never waste reasoning quota.
  */
 export function resolveTaskThinkingMode(
   providerId: ProviderPresetId | undefined,
@@ -415,30 +424,69 @@ export function resolveTaskThinkingMode(
     baseUrl
   );
 
-  if (providerId === 'deepseek') {
-    if (task === 'test' || task === 'quick' || task === 'chat') {
-      if (effective === 'auto') return 'off';
-      if ((task === 'test' || task === 'quick') && effective === 'high') {
+  const isDeepSeek =
+    providerId === 'deepseek' || /(deepseek-flash|deepseek-v4)/i.test(model);
+
+  if (isDeepSeek) {
+    // DeepSeek V4 defaults server-side to high thinking + 64K max_tokens.
+    // In 'auto' mode, explicitly disable thinking on every task to avoid silent quota burn.
+    if (effective === 'auto') return 'off';
+    if (
+      task === 'test' ||
+      task === 'quick' ||
+      task === 'recommend' ||
+      task === 'lesson'
+    ) {
+      if (
+        effective === 'high' ||
+        effective === 'max' ||
+        effective === 'medium'
+      ) {
         return 'low';
       }
       return effective;
     }
-    if (task === 'lesson') {
-      if (effective === 'auto' || effective === 'high') return 'low';
-      return effective;
-    }
-    // diagnosis
-    return effective === 'auto' ? 'low' : effective;
+    return effective === 'max' ? 'high' : effective;
   }
 
   if (
-    (task === 'test' || task === 'quick') &&
+    (task === 'test' || task === 'quick' || task === 'recommend') &&
     (effective === 'max' || effective === 'high')
   ) {
     return resolveEffectiveThinkingMode(providerId, model, 'low', baseUrl);
   }
 
   return effective;
+}
+
+/**
+ * Bound per-task max output tokens so providers never default to 64K/32K limits.
+ */
+export function resolveMaxOutputTokens(
+  task: AITaskKind,
+  thinkingMode: ThinkingMode,
+  isThinkingOn: boolean
+): number {
+  switch (task) {
+    case 'test':
+      return isThinkingOn ? 160 : 32;
+    case 'quick':
+      return isThinkingOn ? 640 : 256;
+    case 'recommend':
+      return isThinkingOn ? 1024 : 512;
+    case 'lesson':
+      return isThinkingOn ? 1536 : 768;
+    case 'chat':
+      return isThinkingOn ? 1536 : 768;
+    case 'diagnosis_single':
+      if (!isThinkingOn) return 1100;
+      return thinkingMode === 'low' || thinkingMode === 'minimal' ? 2048 : 3072;
+    case 'diagnosis_summary':
+    case 'diagnosis':
+    default:
+      if (!isThinkingOn) return 1400;
+      return thinkingMode === 'low' || thinkingMode === 'minimal' ? 2560 : 4096;
+  }
 }
 
 /**
@@ -522,16 +570,31 @@ export function buildOpenAIThinkingParams(
   const m = model.trim().toLowerCase();
 
   if (providerId === 'deepseek') {
-    // DeepSeek V4 defaults to high reasoning when thinking params are omitted,
-    // so auto explicitly requests low effort to avoid excessive token/latency usage.
-    if (mode === 'off') return { thinking: { type: 'disabled' } };
-    if (mode === 'auto' || mode === 'minimal' || mode === 'low') {
+    // DeepSeek V4 defaults to high thinking + 64K max_tokens when omitted.
+    // Explicitly send thinking: disabled for auto/off/minimal to stop unwanted token burn.
+    if (mode === 'auto' || mode === 'off' || mode === 'minimal') {
+      return { thinking: { type: 'disabled' } };
+    }
+    if (mode === 'low') {
       return { thinking: { type: 'enabled' }, reasoning_effort: 'low' };
+    }
+    if (mode === 'medium') {
+      return { thinking: { type: 'enabled' }, reasoning_effort: 'medium' };
     }
     return { thinking: { type: 'enabled' }, reasoning_effort: 'high' };
   }
 
-  if (mode === 'auto') return {};
+  if (mode === 'auto') {
+    if (/(deepseek-flash|deepseek-v4)/i.test(m)) {
+      if (providerId === 'siliconflow') {
+        return { enable_thinking: false };
+      }
+      if (providerId === 'custom' || !providerId) {
+        return { thinking: { type: 'disabled' } };
+      }
+    }
+    return {};
+  }
 
   if (providerId === 'qwen' || providerId === 'siliconflow') {
     if (mode === 'off') return { enable_thinking: false };
@@ -616,10 +679,13 @@ export function describeThinkingBehavior(
     baseUrl
   );
 
-  if (providerId === 'deepseek' && effectiveMode === 'auto') {
+  if (
+    (providerId === 'deepseek' || /(deepseek-flash|deepseek-v4)/i.test(model)) &&
+    effectiveMode === 'auto'
+  ) {
     return {
-      badge: '默认 · low',
-      hint: 'DeepSeek V4 服务端默认开启高额度思考；Numa 自动下调为低额度 (low) 以节省 Token 并加快响应，对话/推荐自动切换极速模式。',
+      badge: '默认 · 省流关闭',
+      hint: 'DeepSeek V4 服务端默认开启高额度思考；Numa 默认显式关闭思考并锁定精简输出上限，大幅降低 Token 消耗，可按需切为低 / 高思考。',
     };
   }
 
@@ -1052,8 +1118,13 @@ export function parseAndValidateDiagnosis(
   providerName: string,
   model: string,
   extras?: {
+    scope?: DiagnosisScope;
+    sourceSessionId?: string;
     thinkingMode?: ThinkingMode;
     thoughtTokens?: number;
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
     resolvedModel?: string;
     latencyMs?: number;
     fallbackNote?: string;
@@ -1197,6 +1268,10 @@ export function parseAndValidateDiagnosis(
   return {
     id: `diag_${Date.now().toString(36)}`,
     createdAt: Date.now(),
+    ...(extras?.scope ? { scope: extras.scope } : {}),
+    ...(extras?.sourceSessionId
+      ? { sourceSessionId: extras.sourceSessionId }
+      : {}),
     diagnosis_summary: summary,
     ...(habitAnalysis ? { habit_analysis: habitAnalysis } : {}),
     ...(multiSessionReview
@@ -1224,6 +1299,16 @@ export function parseAndValidateDiagnosis(
     ...(extras?.thinkingMode ? { thinkingMode: extras.thinkingMode } : {}),
     ...(typeof extras?.thoughtTokens === 'number' && extras.thoughtTokens > 0
       ? { thoughtTokens: extras.thoughtTokens }
+      : {}),
+    ...(typeof extras?.promptTokens === 'number' && extras.promptTokens > 0
+      ? { promptTokens: extras.promptTokens }
+      : {}),
+    ...(typeof extras?.completionTokens === 'number' &&
+    extras.completionTokens > 0
+      ? { completionTokens: extras.completionTokens }
+      : {}),
+    ...(typeof extras?.totalTokens === 'number' && extras.totalTokens > 0
+      ? { totalTokens: extras.totalTokens }
       : {}),
   };
 }
@@ -1308,6 +1393,9 @@ export function parseAndValidateTechniqueLesson(
   extras?: {
     resolvedModel?: string;
     latencyMs?: number;
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
   }
 ): AITechniqueLesson {
   const rawParsed = extractJsonFromModelOutput(rawText) as Record<
@@ -1396,6 +1484,16 @@ export function parseAndValidateTechniqueLesson(
     ...(typeof extras?.latencyMs === 'number' && extras.latencyMs >= 0
       ? { latencyMs: extras.latencyMs }
       : {}),
+    ...(typeof extras?.promptTokens === 'number' && extras.promptTokens > 0
+      ? { promptTokens: extras.promptTokens }
+      : {}),
+    ...(typeof extras?.completionTokens === 'number' &&
+    extras.completionTokens > 0
+      ? { completionTokens: extras.completionTokens }
+      : {}),
+    ...(typeof extras?.totalTokens === 'number' && extras.totalTokens > 0
+      ? { totalTokens: extras.totalTokens }
+      : {}),
     core_method: coreMethod,
     why_it_happens: whyItHappens,
     walkthrough,
@@ -1405,11 +1503,14 @@ export function parseAndValidateTechniqueLesson(
 }
 
 /**
- * Extract final visible text (ignoring `thought: true` parts), resolved model, and thought tokens from Gemini `generateContent` response.
+ * Extract final visible text (ignoring `thought: true` parts), resolved model, and token usage from Gemini `generateContent` response.
  */
 export function extractGeminiResponseContent(data: unknown): {
   text: string;
   thoughtTokens?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
   finishReason?: string;
   resolvedModel?: string;
 } {
@@ -1448,6 +1549,21 @@ export function extractGeminiResponseContent(data: unknown): {
     Number.isFinite(rawThoughtTokens) && rawThoughtTokens > 0
       ? rawThoughtTokens
       : undefined;
+  const rawPromptTokens = Number(usage?.promptTokenCount);
+  const promptTokens =
+    Number.isFinite(rawPromptTokens) && rawPromptTokens > 0
+      ? rawPromptTokens
+      : undefined;
+  const rawCompletionTokens = Number(usage?.candidatesTokenCount);
+  const completionTokens =
+    Number.isFinite(rawCompletionTokens) && rawCompletionTokens > 0
+      ? rawCompletionTokens
+      : undefined;
+  const rawTotalTokens = Number(usage?.totalTokenCount);
+  const totalTokens =
+    Number.isFinite(rawTotalTokens) && rawTotalTokens > 0
+      ? rawTotalTokens
+      : undefined;
 
   const finishReason =
     typeof firstCandidate?.finishReason === 'string'
@@ -1462,17 +1578,23 @@ export function extractGeminiResponseContent(data: unknown): {
   return {
     text: textChunks.join('').trim(),
     thoughtTokens,
+    promptTokens,
+    completionTokens,
+    totalTokens,
     finishReason,
     resolvedModel,
   };
 }
 
 /**
- * Extract visible text, resolved model, reasoning token count, and finish reason from OpenAI Chat Completions response.
+ * Extract visible text, resolved model, token usage, and finish reason from OpenAI Chat Completions response.
  */
 export function extractOpenAIResponseContent(data: unknown): {
   text: string;
   thoughtTokens?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
   finishReason?: string;
   hasReasoningOnly?: boolean;
   resolvedModel?: string;
@@ -1528,6 +1650,21 @@ export function extractOpenAIResponseContent(data: unknown): {
     Number.isFinite(rawThoughtTokens) && rawThoughtTokens > 0
       ? rawThoughtTokens
       : undefined;
+  const rawPromptTokens = Number(usage?.prompt_tokens);
+  const promptTokens =
+    Number.isFinite(rawPromptTokens) && rawPromptTokens > 0
+      ? rawPromptTokens
+      : undefined;
+  const rawCompletionTokens = Number(usage?.completion_tokens);
+  const completionTokens =
+    Number.isFinite(rawCompletionTokens) && rawCompletionTokens > 0
+      ? rawCompletionTokens
+      : undefined;
+  const rawTotalTokens = Number(usage?.total_tokens);
+  const totalTokens =
+    Number.isFinite(rawTotalTokens) && rawTotalTokens > 0
+      ? rawTotalTokens
+      : undefined;
 
   const finishReason =
     typeof firstChoice?.finish_reason === 'string'
@@ -1542,6 +1679,9 @@ export function extractOpenAIResponseContent(data: unknown): {
   return {
     text,
     thoughtTokens,
+    promptTokens,
+    completionTokens,
+    totalTokens,
     finishReason,
     hasReasoningOnly: text.length === 0 && hasReasoningField,
     resolvedModel,
@@ -2510,12 +2650,27 @@ export async function testAIConnection(
       const thinkingConfig = buildGeminiThinkingConfig(modelId, thinkingMode);
 
       const postGemini = async (withThinking: boolean) => {
-        const body: Record<string, unknown> = {
-          contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }],
+        const isGeminiThinkingOn =
+          withThinking &&
+          (Boolean(thinkingConfig) ||
+            (thinkingMode === 'auto' &&
+              !/^(gemini-1\.|gemini-2\.0(?!.*thinking)|gemma-[123]\b)/.test(
+                modelId.toLowerCase()
+              )));
+        const generationConfig: Record<string, unknown> = {
+          maxOutputTokens: resolveMaxOutputTokens(
+            'test',
+            thinkingMode,
+            isGeminiThinkingOn
+          ),
         };
         if (withThinking && thinkingConfig) {
-          body.generationConfig = { thinkingConfig };
+          generationConfig.thinkingConfig = thinkingConfig;
         }
+        const body: Record<string, unknown> = {
+          contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }],
+          generationConfig,
+        };
         return resilientFetch(endpoint, {
           method: 'POST',
           headers: {
@@ -2594,12 +2749,33 @@ export async function testAIConnection(
       config.model,
       thinkingMode
     );
+    const thinkingField = thinkingParams.thinking as
+      | { type?: string }
+      | undefined;
+    const isThinkingOffExplicit =
+      thinkingField?.type === 'disabled' ||
+      thinkingParams.enable_thinking === false ||
+      thinkingParams.reasoning_effort === 'none' ||
+      thinkingMode === 'off';
+    const initialThinkingOn =
+      !isThinkingOffExplicit &&
+      (thinkingField?.type === 'enabled' ||
+        thinkingParams.enable_thinking === true ||
+        (typeof thinkingParams.reasoning_effort === 'string' &&
+          thinkingParams.reasoning_effort !== 'none') ||
+        /(reasoner|\br1\b|-r1|thinking|deepseek-flash|deepseek-v4|^o[134])/i.test(
+          config.model
+        ));
 
-    const postOpenAI = async (withThinking: boolean) => {
+    const postOpenAI = async (
+      params: Record<string, unknown>,
+      thinkingOn: boolean
+    ) => {
       const body: Record<string, unknown> = {
         model: config.model.trim(),
         messages: [{ role: 'user', content: 'Reply with OK.' }],
-        ...(withThinking ? thinkingParams : {}),
+        max_tokens: resolveMaxOutputTokens('test', thinkingMode, thinkingOn),
+        ...params,
       };
       return resilientFetch(endpoint, {
         method: 'POST',
@@ -2613,12 +2789,36 @@ export async function testAIConnection(
     };
 
     let fallbackNote: string | undefined;
-    let res = await postOpenAI(true);
+    let res = await postOpenAI(thinkingParams, initialThinkingOn);
     if (!res.ok && Object.keys(thinkingParams).length > 0) {
       const firstErr = await res.text().catch(() => '');
       if (isThinkingParamError(res.status, firstErr)) {
-        fallbackNote = '所选模型不支持当前思考参数，已自动回退默认模式';
-        res = await postOpenAI(false);
+        const isDeepSeekDisabled =
+          thinkingField?.type === 'disabled' &&
+          (providerId === 'deepseek' ||
+            /(deepseek-flash|deepseek-v4)/i.test(config.model));
+        if (isDeepSeekDisabled) {
+          res = await postOpenAI({ reasoning_effort: 'none' }, false);
+          if (!res.ok) {
+            const secondErr = await res.text().catch(() => '');
+            if (isThinkingParamError(res.status, secondErr)) {
+              fallbackNote = '所选模型不支持当前思考参数，已自动回退兼容模式';
+              res = await postOpenAI({}, false);
+            } else {
+              const latencyMs = Math.round(performance.now() - start);
+              return {
+                ok: false,
+                latencyMs,
+                message: mapHttpError(res.status, secondErr),
+              };
+            }
+          } else {
+            fallbackNote = '所选网关使用 reasoning_effort 兼容关闭思考';
+          }
+        } else {
+          fallbackNote = '所选模型不支持当前思考参数，已自动回退默认模式';
+          res = await postOpenAI({}, false);
+        }
       } else {
         const latencyMs = Math.round(performance.now() - start);
         return {
@@ -2690,70 +2890,104 @@ export async function testAIConnection(
   }
 }
 
-export function buildDiagnosisSystemPrompt(): string {
-  const tagReference = ALL_TAG_IDS.map(
+export function buildCompactTagCatalog(): string {
+  return ALL_TAG_IDS.map(
     (id) =>
-      `- "${id}": ${TAG_CATALOG[id].level} ${TAG_CATALOG[id].label} (基线 ${TAG_EXPECTED_MS[id]}ms, 例: ${TAG_CATALOG[id].example})`
-  ).join('\n');
+      `${id}(${TAG_CATALOG[id].level}:${TAG_CATALOG[id].label},${TAG_EXPECTED_MS[id]})`
+  ).join('|');
+}
 
-  return `你是 Numa 口算速成教练。你的职责是分析用户的本地口算答题统计数据（正确率、单题毫秒耗时、按键轨迹、前置基础能力），输出温暖鼓励、专业精准的薄弱点诊断、实用心算速算技巧，以及下一阶段本地规则出题器的权重配置 json。
+export function buildDiagnosisSystemPrompt(
+  scope: DiagnosisScope = 'summary'
+): string {
+  const tagReference = buildCompactTagCatalog();
+  const inputGuide =
+    scope === 'single'
+      ? `单次输入(m="s"): s={mode,stg,q,a(0-1),ms,sr(速度比),p50,p90,d?:{pn历史组,da准确率差pp,dsr速度差}}; hb={st(bal/acc/spd/hes),fk首键ms,tp输入ms,br退格%,sc自纠,fat末段pp}; tg=[{t,n,a,ms,sr,h犹豫,e主错因}]; bad/slow="t|expr|ok|in|ms|fk|bk|ep|path"(cb10借位十位/ones个位/dec小数点/swap倒序/inc未完/calc误算); pl/bs=计划与瓶颈bn/zpd/候选rec。`
+      : `复盘输入(m="sum"): ov={sc组,q题,a(0-1),ms,p50,p90,dsrPct提速%}; ep=早中近分期[{k,sc,q,a,ms,sr}]; lv=L1..L6掌控(M熟/S稳/W弱/C危); hb={st,fk,tp,br,sc,fat}; tg=Top5弱+Top2强[{t,n,a,ra近率,sr,m掌控,tr趋势i/s/d,e}]; err/bad/slow=错因与样本"t|expr|ok|in|ms|fk|bk|ep|path"; pl/bs=计划与瓶颈bn/zpd。`;
 
-【严禁事项】
-- 不要直接出具体题目列表，本地引擎会根据你输出的 weights 自动毫秒级生成精确题目。
-- 严格只输出一个合法 json 对象，禁止额外闲聊，字符串内禁止出现未转义换行和 LaTeX 反斜杠（请直接使用 + - × ÷）。
+  const reviewSpec =
+    scope === 'single'
+      ? `"multi_session_review": "30~70字点评d对比或组内稳定性节奏建议"`
+      : `"multi_session_review": "50~100字点评ep跨期演变与下阶段节奏建议"`;
 
-【合法的题型标签清单 (weights[].tag 与 recommended_focus_tags[].tag 必须严格从此列表选取)】
-${tagReference}
+  return `你是Numa口算教练。按压缩数据输出诊断、速算技巧、推荐攻克题型与下阶段权重。只输出单个合法json对象，禁代码块/多余文本/未转义换行/LaTeX反斜杠(用+ - × ÷)，不出具体题。
 
-【输入字段与诊断策略】
-- input_habit_profile：包含首键反应耗时（思考时间）、输入用时、退格自纠率、冲动快错率（wrongAvgMs < correctAvgMs）与错因分布。
-- multi_session_retrospective：包含跨轮次正确率/速度变化、难度归一化速度趋势（normalizedSpeedDeltaPct 为负代表相对题目难度提速）、P90/P50 稳定性比、末段疲劳度变化。
-- algorithmic_baseline：包含 L1–L6 掌控分层（level_mastery）、前置知识依赖瓶颈（prerequisite_bottlenecks，若底层进退位或九九表不稳应优先补基）、最近发展区建议（zpd_frontier）以及本地算法候选薄弱点（candidate_focus_tags）。
-- typical_mistakes[].inputPathTrace：记录用户完整按键轨迹（如 "1 → 2 → ⌫ → 3 → ✓"），用于判断十位先误按或小数点错位。
-- 四维决策原则：
-  1. 正确率 < 85% 的题型优先提准；
-  2. 正确率 >= 88% 但 speed_ratio > 1.3 的题型重点通过速算拆解提速；
-  3. 前置基础薄弱时，在 weights 中保留 20%~35% 补基权重；
-  4. 当前级已达标时（zpd_frontier.readyForAdvance=true），引入 15%~25% 下一级进阶题型。
+tag表(ms基准): ${tagReference}
+${inputGuide}
+策略: a<0.85优先提准；a>=0.88且sr>1.3拆解提速；有bn保留20%~35%补基权重；zpd.adv=true引入15%~25%高一级tag。
 
-【必须返回的 json 结构】
+json模板:
 {
-  "diagnosis_summary": "90~180字中文诊断，指出当前优势、主要薄弱题型、前置瓶颈或进阶状态与核心做题习惯成因。",
-  "habit_analysis": "60~120字输入习惯深度拆解，结合首键耗时、退格率、P90长尾或按键轨迹解释为什么错或慢。",
-  "multi_session_review": "60~120字跨轮次复盘，结合难度归一化速度趋势与末段疲劳情况给出下阶段节奏建议。",
-  "tips": [
-    "第1条针对当前弱项与按键习惯的实用速算技巧（带具体算式拆解）",
-    "第2条实用速算技巧",
-    "第3条实用速算技巧（可选）"
-  ],
+  "diagnosis_summary": "70~135字诊断(优势/核心弱项/瓶颈或进阶状态)",
+  "habit_analysis": "45~95字结合fk/br/轨迹分析错慢成因",
+  ${reviewSpec},
+  "tips": ["针对弱项速算拆解1", "速算技巧2"],
   "recommended_focus_tags": [
-    { "tag": "sub_100_borrow", "priority": "high", "reason": "15~45字推荐攻克理由，结合实测错误或耗时" },
-    { "tag": "add_100_carry", "priority": "medium", "reason": "15~45字推荐理由" },
-    { "tag": "mul_table", "priority": "consolidate", "reason": "15~45字巩固或进阶理由" }
+    { "tag": "sub_100_borrow", "priority": "high", "reason": "12~32字理由" },
+    { "tag": "add_100_carry", "priority": "medium", "reason": "12~32字理由" },
+    { "tag": "mul_table", "priority": "consolidate", "reason": "12~32字理由" }
   ],
   "next_stage": {
-    "stage_name": "简洁有激励感的阶段名称（如：L2 借位减法提速攻坚）",
+    "stage_name": "简洁阶段名",
     "daily_questions": 25,
     "target_accuracy": 0.92,
     "target_avg_ms": 3000,
-    "weights": [
-      { "tag": "sub_100_borrow", "weight": 0.45 },
-      { "tag": "add_100_carry", "weight": 0.35 },
-      { "tag": "mul_table", "weight": 0.20 }
-    ]
+    "weights": [{ "tag": "sub_100_borrow", "weight": 0.45 }, { "tag": "add_100_carry", "weight": 0.35 }, { "tag": "mul_table", "weight": 0.20 }]
   }
 }
+规则: weights含2~5个合法tag且和=1；recommended_focus_tags含3个(high/medium/consolidate)；daily_questions 15~60整数。`;
+}
 
-要求：
-1. weights 数组包含 2~5 个题型标签，所有 weight 之和必须严格等于 1。
-2. recommended_focus_tags 返回 3 个按攻克优先级排列的题型，priority 仅限 "high" / "medium" / "consolidate"。
-3. target_accuracy 为 0.85~0.98 之间的小数；target_avg_ms 围绕所选题型基线设定在合理毫秒范围；daily_questions 为 15~60 之间的整数。`;
+function buildDiagnosisUserPrompt(
+  scope: DiagnosisScope,
+  payload: unknown
+): string {
+  const prefix =
+    scope === 'single'
+      ? '以下是我最近一组练习的压缩统计数据（附历史精简对比），请生成单次深度诊断与下阶段权重 json：'
+      : '以下是我全周期分阶段压缩的口算总览数据，请生成总结复盘诊断与下阶段权重 json：';
+  return `${prefix}\n${JSON.stringify(payload)}`;
+}
+
+export interface DiagnosisTokenEstimate {
+  scope: DiagnosisScope;
+  estimatedInputTokens: number;
+  systemTokens: number;
+  payloadTokens: number;
+  sessionsAnalyzed: number;
+  totalQuestions: number;
+}
+
+export function estimateDiagnosisPromptTokens(
+  sessions: SessionRecord[],
+  currentPlan: AIStagePlan,
+  scope: DiagnosisScope = 'single'
+): DiagnosisTokenEstimate {
+  const compressed = buildCompressedDiagnosisPayload(
+    sessions,
+    currentPlan,
+    scope
+  );
+  const systemPrompt = buildDiagnosisSystemPrompt(scope);
+  const userPrompt = buildDiagnosisUserPrompt(scope, compressed.payload);
+  const systemTokens = estimateTokenCount(systemPrompt);
+  const payloadTokens = estimateTokenCount(userPrompt);
+  return {
+    scope,
+    estimatedInputTokens: systemTokens + payloadTokens,
+    systemTokens,
+    payloadTokens,
+    sessionsAnalyzed: compressed.sessionsAnalyzed,
+    totalQuestions: compressed.totalQuestions,
+  };
 }
 
 export async function requestAIDiagnosis(
   aiConfig: AIConfig,
   sessions: SessionRecord[],
-  currentPlan: AIStagePlan
+  currentPlan: AIStagePlan,
+  scope: DiagnosisScope = 'single'
 ): Promise<AIDiagnosisResult> {
   const providerMeta = getProviderMeta(aiConfig.activeProvider);
   const config = aiConfig.providers[aiConfig.activeProvider];
@@ -2769,11 +3003,15 @@ export async function requestAIDiagnosis(
     throw new Error('暂无答题记录，请先完成一组练习或首次摸底测试再发起 AI 诊断');
   }
 
-  const payload = buildDiagnosisPayload(sessions, currentPlan);
-  const systemPrompt = buildDiagnosisSystemPrompt();
-  const userPrompt = `以下是我最近的口算训练数据，请为我生成薄弱点诊断、推荐攻克题型与下一阶段出题权重 json：\n${JSON.stringify(
-    payload
-  )}`;
+  const compressed = buildCompressedDiagnosisPayload(
+    sessions,
+    currentPlan,
+    scope
+  );
+  const systemPrompt = buildDiagnosisSystemPrompt(scope);
+  const userPrompt = buildDiagnosisUserPrompt(scope, compressed.payload);
+  const taskKind: AITaskKind =
+    scope === 'single' ? 'diagnosis_single' : 'diagnosis_summary';
 
   const useGeminiNative = isGeminiNativeProvider(
     aiConfig.activeProvider,
@@ -2784,18 +3022,23 @@ export async function requestAIDiagnosis(
     config.model,
     config.thinkingMode,
     config.baseUrl,
-    'diagnosis'
+    taskKind
   );
   const start = performance.now();
-  const sourceSessionCount = sessions.length;
-  const sourceTotalQuestions = sessions.reduce(
-    (sum, s) => sum + (s.totalQuestions || s.records.length || 0),
-    0
-  );
-  const sourceLastSessionAt = sessions.reduce(
+  const latestSessionAt = sessions.reduce(
     (max, s) => Math.max(max, s.finishedAt || s.startedAt || 0),
     0
   );
+  const targetSession = compressed.sessionId
+    ? sessions.find((s) => s.id === compressed.sessionId)
+    : undefined;
+  const sourceSessionCount =
+    scope === 'single' ? 1 : compressed.sessionsAnalyzed;
+  const sourceTotalQuestions = compressed.totalQuestions;
+  const sourceLastSessionAt =
+    scope === 'single' && targetSession
+      ? targetSession.finishedAt || targetSession.startedAt || latestSessionAt
+      : latestSessionAt;
   const { signal, cleanup } = mergeAbortSignals(90000);
 
   try {
@@ -2810,12 +3053,23 @@ export async function requestAIDiagnosis(
         overrideMode: ThinkingMode | null,
         withJsonMime: boolean
       ) => {
+        const effectiveModeForBudget = overrideMode ?? thinkingMode;
         const effectiveCfg =
           overrideMode !== null
             ? buildGeminiThinkingConfig(modelId, overrideMode)
             : thinkingConfig;
+        const isGeminiThinkingOn =
+          Boolean(effectiveCfg) ||
+          (effectiveModeForBudget === 'auto' &&
+            !/^(gemini-1\.|gemini-2\.0(?!.*thinking)|gemma-[123]\b)/.test(
+              modelId.toLowerCase()
+            ));
         const generationConfig: Record<string, unknown> = {
-          maxOutputTokens: effectiveCfg ? 8192 : 4096,
+          maxOutputTokens: resolveMaxOutputTokens(
+            taskKind,
+            effectiveModeForBudget,
+            isGeminiThinkingOn
+          ),
         };
         if (!isGemma && withJsonMime) {
           generationConfig.responseMimeType = 'application/json';
@@ -2879,8 +3133,13 @@ export async function requestAIDiagnosis(
 
       const parseResult = () =>
         parseAndValidateDiagnosis(extracted.text, providerMeta.name, modelId, {
+          scope,
+          sourceSessionId: compressed.sessionId,
           thinkingMode,
           thoughtTokens: extracted.thoughtTokens,
+          promptTokens: extracted.promptTokens,
+          completionTokens: extracted.completionTokens,
+          totalTokens: extracted.totalTokens,
           resolvedModel: extracted.resolvedModel,
           latencyMs: Math.round(performance.now() - start),
           fallbackNote,
@@ -2889,7 +3148,7 @@ export async function requestAIDiagnosis(
           sourceLastSessionAt,
           calibration: {
             tagExpectedMs: TAG_EXPECTED_MS,
-            currentAvgMs: payload.summary.overall_avg_ms,
+            currentAvgMs: compressed.overallAvgMs,
           },
         });
 
@@ -2929,10 +3188,12 @@ export async function requestAIDiagnosis(
 
     const postOpenAIDiagnosis = async (
       modeToUse: ThinkingMode | null,
-      withJsonFormat: boolean
+      withJsonFormat: boolean,
+      overrideThinkingParams?: Record<string, unknown>
     ) => {
-      const thinkingParams =
-        modeToUse !== null
+      const thinkingParams = overrideThinkingParams
+        ? overrideThinkingParams
+        : modeToUse !== null
           ? buildOpenAIThinkingParams(
               aiConfig.activeProvider,
               config.model,
@@ -2942,9 +3203,15 @@ export async function requestAIDiagnosis(
       const thinkingField = thinkingParams.thinking as
         | { type?: string }
         | undefined;
+      const isThinkingOffExplicit =
+        overrideThinkingParams?.reasoning_effort === 'none' ||
+        thinkingField?.type === 'disabled' ||
+        thinkingParams.enable_thinking === false ||
+        thinkingParams.reasoning_effort === 'none' ||
+        modeToUse === 'off';
       const isThinkingOn =
+        !isThinkingOffExplicit &&
         modeToUse !== null &&
-        modeToUse !== 'off' &&
         (thinkingField?.type === 'enabled' ||
           thinkingParams.enable_thinking === true ||
           (typeof thinkingParams.reasoning_effort === 'string' &&
@@ -2959,7 +3226,12 @@ export async function requestAIDiagnosis(
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
         ],
-        ...(isThinkingOn ? {} : { temperature: 0.4, max_tokens: 4096 }),
+        max_tokens: resolveMaxOutputTokens(
+          taskKind,
+          modeToUse ?? 'off',
+          isThinkingOn
+        ),
+        ...(isThinkingOn ? {} : { temperature: 0.4 }),
         ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
         ...thinkingParams,
       };
@@ -2979,8 +3251,35 @@ export async function requestAIDiagnosis(
     if (!res.ok) {
       const firstErr = await res.text().catch(() => '');
       if (isThinkingParamError(res.status, firstErr)) {
-        fallbackNote = '所选模型不支持部分参数，已自动回退兼容模式';
-        res = await postOpenAIDiagnosis(null, false);
+        const sentParams = buildOpenAIThinkingParams(
+          aiConfig.activeProvider,
+          config.model,
+          thinkingMode
+        );
+        const sentThinking = sentParams.thinking as { type?: string } | undefined;
+        const canRetryReasoningNone =
+          sentThinking?.type === 'disabled' &&
+          (aiConfig.activeProvider === 'deepseek' ||
+            /(deepseek-flash|deepseek-v4)/i.test(config.model));
+        if (canRetryReasoningNone) {
+          res = await postOpenAIDiagnosis('off', true, {
+            reasoning_effort: 'none',
+          });
+          if (!res.ok) {
+            const secondErr = await res.text().catch(() => '');
+            if (isThinkingParamError(res.status, secondErr)) {
+              fallbackNote = '所选模型不支持部分参数，已自动回退兼容模式';
+              res = await postOpenAIDiagnosis(null, false);
+            } else {
+              throw new Error(mapHttpError(res.status, secondErr));
+            }
+          } else {
+            fallbackNote = '已自动切换 reasoning_effort 兼容模式关闭思考';
+          }
+        } else {
+          fallbackNote = '所选模型不支持部分参数，已自动回退兼容模式';
+          res = await postOpenAIDiagnosis(null, false);
+        }
       } else {
         throw new Error(mapHttpError(res.status, firstErr));
       }
@@ -3000,8 +3299,13 @@ export async function requestAIDiagnosis(
         providerMeta.name,
         config.model.trim(),
         {
+          scope,
+          sourceSessionId: compressed.sessionId,
           thinkingMode,
           thoughtTokens: extracted.thoughtTokens,
+          promptTokens: extracted.promptTokens,
+          completionTokens: extracted.completionTokens,
+          totalTokens: extracted.totalTokens,
           resolvedModel: extracted.resolvedModel,
           latencyMs: Math.round(performance.now() - start),
           fallbackNote,
@@ -3010,7 +3314,7 @@ export async function requestAIDiagnosis(
           sourceLastSessionAt,
           calibration: {
             tagExpectedMs: TAG_EXPECTED_MS,
-            currentAvgMs: payload.summary.overall_avg_ms,
+            currentAvgMs: compressed.overallAvgMs,
           },
         }
       );
@@ -3082,6 +3386,10 @@ interface CallModelTextResult {
   model: string;
   latencyMs: number;
   effectiveThinking: ThinkingMode;
+  thoughtTokens?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
 }
 
 async function callAIModelText(
@@ -3130,20 +3438,32 @@ async function callAIModelText(
 
   const runOnce = async (
     thinkingModeToUse: ThinkingMode | null,
-    allowJsonFormat: boolean
+    allowJsonFormat: boolean,
+    overrideThinkingParams?: Record<string, unknown>
   ): Promise<CallModelTextResult> => {
     if (useGeminiNative) {
       const modelId = normalizeGeminiModelId(model);
       const url = buildGeminiGenerateUrl(baseUrl, modelId);
       const isGemma = /^gemma-/i.test(modelId);
       const isGemini3Plus = /^gemini-[3-9]/i.test(modelId);
+      const effectiveModeForBudget = thinkingModeToUse ?? 'off';
       const thinkingConfig =
         thinkingModeToUse !== null
           ? buildGeminiThinkingConfig(modelId, thinkingModeToUse)
           : undefined;
+      const isGeminiThinkingOn =
+        Boolean(thinkingConfig) ||
+        (effectiveModeForBudget === 'auto' &&
+          !/^(gemini-1\.|gemini-2\.0(?!.*thinking)|gemma-[123]\b)/.test(
+            modelId.toLowerCase()
+          ));
 
       const generationConfig: Record<string, unknown> = {
-        maxOutputTokens: thinkingConfig ? 8192 : 4096,
+        maxOutputTokens: resolveMaxOutputTokens(
+          task,
+          effectiveModeForBudget,
+          isGeminiThinkingOn
+        ),
       };
       if (!isGemini3Plus) {
         generationConfig.temperature = jsonMode ? 0.3 : 0.45;
@@ -3221,20 +3541,31 @@ async function callAIModelText(
         model: modelId,
         latencyMs: Math.max(1, Date.now() - startedAt),
         effectiveThinking: thinkingModeToUse ?? 'auto',
+        thoughtTokens: extracted.thoughtTokens,
+        promptTokens: extracted.promptTokens,
+        completionTokens: extracted.completionTokens,
+        totalTokens: extracted.totalTokens,
       };
     }
 
     const url = buildEndpointUrl(baseUrl);
-    const thinkingParams =
-      thinkingModeToUse !== null
+    const thinkingParams = overrideThinkingParams
+      ? overrideThinkingParams
+      : thinkingModeToUse !== null
         ? buildOpenAIThinkingParams(providerId, model, thinkingModeToUse)
         : {};
     const thinkingField = thinkingParams.thinking as
       | { type?: string }
       | undefined;
+    const isThinkingOffExplicit =
+      overrideThinkingParams?.reasoning_effort === 'none' ||
+      thinkingField?.type === 'disabled' ||
+      thinkingParams.enable_thinking === false ||
+      thinkingParams.reasoning_effort === 'none' ||
+      thinkingModeToUse === 'off';
     const isThinkingOn =
+      !isThinkingOffExplicit &&
       thinkingModeToUse !== null &&
-      thinkingModeToUse !== 'off' &&
       (thinkingField?.type === 'enabled' ||
         thinkingParams.enable_thinking === true ||
         (typeof thinkingParams.reasoning_effort === 'string' &&
@@ -3252,9 +3583,12 @@ async function callAIModelText(
           content: msg.content,
         })),
       ],
-      ...(isThinkingOn
-        ? {}
-        : { temperature: jsonMode ? 0.3 : 0.45, max_tokens: 4096 }),
+      max_tokens: resolveMaxOutputTokens(
+        task,
+        thinkingModeToUse ?? 'off',
+        isThinkingOn
+      ),
+      ...(isThinkingOn ? {} : { temperature: jsonMode ? 0.3 : 0.45 }),
       ...(allowJsonFormat && jsonMode
         ? { response_format: { type: 'json_object' } }
         : {}),
@@ -3308,6 +3642,10 @@ async function callAIModelText(
       model,
       latencyMs: Math.max(1, Date.now() - startedAt),
       effectiveThinking: thinkingModeToUse ?? 'auto',
+      thoughtTokens: extracted.thoughtTokens,
+      promptTokens: extracted.promptTokens,
+      completionTokens: extracted.completionTokens,
+      totalTokens: extracted.totalTokens,
     };
   };
 
@@ -3327,6 +3665,26 @@ async function callAIModelText(
           `${msg} ${rawBody}`
         );
       if (isParamIssue) {
+        const sentParams = buildOpenAIThinkingParams(
+          providerId,
+          model,
+          effectiveThinking
+        );
+        const sentThinking = sentParams.thinking as
+          | { type?: string }
+          | undefined;
+        const canRetryReasoningNone =
+          !useGeminiNative &&
+          sentThinking?.type === 'disabled' &&
+          (providerId === 'deepseek' ||
+            /(deepseek-flash|deepseek-v4)/i.test(model));
+        if (canRetryReasoningNone) {
+          try {
+            return await runOnce('off', true, { reasoning_effort: 'none' });
+          } catch {
+            return await runOnce(null, false);
+          }
+        }
         return await runOnce(null, false);
       }
       if (retryableEmpty && effectiveThinking !== 'off') {
@@ -3366,73 +3724,81 @@ export async function requestAITechniqueLesson(
 ): Promise<AITechniqueLesson> {
   const tagInfo = tag !== 'general' ? TAG_CATALOG[tag] : null;
   const staticGuide = tag !== 'general' ? getTechniqueGuide(tag) : null;
-  const payload = buildDiagnosisPayload(sessions, currentPlan);
+  const compressed = buildCompressedDiagnosisPayload(
+    sessions,
+    currentPlan,
+    'single'
+  );
+  const tagStats = computeTagStats(flattenAttempts(sessions.slice(-8)));
+  const targetStat =
+    tag !== 'general' ? tagStats.find((t) => t.tag === tag) : undefined;
 
-  const relevantRecords = sessions
+  const sortedCandidates = sessions
     .flatMap((s) => s.records)
-    .filter((r) => (tag === 'general' ? !r.isCorrect || r.selfCorrected : r.primaryTag === tag))
-    .slice(-15)
-    .map((r) => ({
-      expression: r.expression,
-      correctAnswer: r.correctAnswer,
-      userInput: r.userInput,
-      isCorrect: r.isCorrect,
-      durationMs: r.durationMs,
-      firstKeyMs: r.firstKeyMs,
-      backspaceCount: r.backspaceCount,
-      selfCorrected: r.selfCorrected,
-      errorPattern: r.errorPattern,
-      inputPathTrace: formatInputPathTrace(r),
-    }));
+    .filter((r) =>
+      tag === 'general' ? !r.isCorrect || r.selfCorrected : r.primaryTag === tag
+    )
+    .sort((a, b) => {
+      const scoreA =
+        (!a.isCorrect ? 4 : 0) + (a.selfCorrected ? 2 : 0) + a.durationMs / 4000;
+      const scoreB =
+        (!b.isCorrect ? 4 : 0) + (b.selfCorrected ? 2 : 0) + b.durationMs / 4000;
+      return scoreB - scoreA;
+    });
+  const seenExpr = new Set<string>();
+  const compactExamples: string[] = [];
+  for (const r of sortedCandidates) {
+    if (seenExpr.has(r.expression)) continue;
+    seenExpr.add(r.expression);
+    compactExamples.push(formatCompactAttemptRecord(r));
+    if (compactExamples.length >= 8) break;
+  }
 
-  const systemPrompt = `你是 Numa 专属心算速算教练。请结合用户真实做题记录和每一次按键输入路径（inputPathTrace），针对指定题型总结一针见血的心算技巧与作答节奏修正方案。
+  const systemPrompt = `你是 Numa 速算教练。结合做题统计与压缩记录("tag|expr|ok|in|ms|fk首键|bk退格|ep错因|path轨迹")及习惯 hb(st,fk,tp,br,sc)，总结直击痛点的速算课。
 
-请严格只输出一个合法 json 对象，禁止 Markdown 代码块、禁止额外文字；字符串内严禁直接换行，严禁使用 LaTeX 反斜杠（如 \\times / \\div，请直接使用 × ÷ + -）：
+严格只输出合法 json（禁止代码块、多余文字、未转义换行和 LaTeX 反斜杠，直接用 × ÷ + -）：
 {
-  "title": "8~18字课程标题（例如：两位数借位减法·凑整破十提速课）",
-  "core_method": "40~100字核心速算口诀与一步到位拆解法则，务必通俗直观",
-  "why_it_happens": "60~140字习惯归因：结合用户的输入轨迹、首键耗时、退格删改次数说明错因或卡顿点",
-  "walkthrough": [
-    {
-      "expression": "具体示范算式（优先取自用户真实错题/慢题）",
-      "steps": ["第1步拆解...", "第2步心算...", "第3步按键节奏..."],
-      "answer": "正确答案"
-    }
-  ],
+  "title": "8~18字课程标题",
+  "core_method": "35~95字核心速算口诀与一步到位拆解法则",
+  "why_it_happens": "45~120字习惯归因（结合首键耗时 fk、退格轨迹解释卡点）",
+  "walkthrough": [{ "expression": "优先取自真实错慢题", "steps": ["步骤1", "步骤2"], "answer": "答案" }],
   "micro_drills": [
-    {
-      "expression": "举一反三同类微练习题1",
-      "steps": ["速算拆解提示..."],
-      "answer": "答案"
-    },
-    {
-      "expression": "举一反三同类微练习题2",
-      "steps": ["速算拆解提示..."],
-      "answer": "答案"
-    }
+    { "expression": "举一反三微练习1", "steps": ["简短提示"], "answer": "答案" },
+    { "expression": "举一反三微练习2", "steps": ["简短提示"], "answer": "答案" }
   ]
 }`;
 
+  const compressedObj = compressed.payload as Record<string, unknown>;
   const userPayload = {
-    targetTag: tag,
-    tagLabel: tagInfo?.label ?? '综合薄弱项',
-    tagLevel: tagInfo?.level ?? 'ALL',
-    offlineBaselineGuide: staticGuide
+    tag,
+    label: tagInfo?.label ?? '综合薄弱项',
+    lv: tagInfo?.level ?? 'ALL',
+    ...(targetStat
       ? {
-          name: staticGuide.name,
-          mnemonic: staticGuide.mnemonic,
-          formula: staticGuide.formula,
-          pitfall: staticGuide.pitfall,
+          st: {
+            n: targetStat.total,
+            a: Number(targetStat.accuracy.toFixed(2)),
+            ms: targetStat.avgMs,
+            sr: targetStat.speedRatio,
+            h: Number(targetStat.hesitationRate.toFixed(2)),
+          },
         }
+      : {
+          weak: tagStats
+            .slice(0, 3)
+            .map(
+              (t) => `${t.tag}:${Math.round(t.accuracy * 100)}%,${t.speedRatio}x`
+            ),
+        }),
+    guide: staticGuide
+      ? `${staticGuide.name}|${staticGuide.mnemonic}|${staticGuide.pitfall}`
       : null,
-    userQuestion: customQuestion?.trim() || null,
-    inputHabitProfile: payload.input_habit_profile,
-    multiSessionRetrospective: payload.multi_session_retrospective,
-    recentRelevantAttempts: relevantRecords,
-    typicalMistakes: payload.typical_mistakes.slice(0, 8),
+    q: customQuestion?.trim() || null,
+    hb: compressedObj.hb ?? null,
+    ex: compactExamples,
   };
 
-  const userContent = `请为我定制这个专项的心算技巧与习惯纠正课程，返回合法 json：\n${JSON.stringify(
+  const userContent = `请生成专项心算技巧与习惯纠正课程 json：\n${JSON.stringify(
     userPayload
   )}`;
 
@@ -3454,6 +3820,9 @@ export async function requestAITechniqueLesson(
       {
         resolvedModel: result.resolvedModel,
         latencyMs: result.latencyMs,
+        promptTokens: result.promptTokens,
+        completionTokens: result.completionTokens,
+        totalTokens: result.totalTokens,
       }
     );
   } catch (firstErr) {
@@ -3475,6 +3844,10 @@ export async function requestAITechniqueLesson(
         {
           resolvedModel: retryResult.resolvedModel,
           latencyMs: result.latencyMs + retryResult.latencyMs,
+          promptTokens: retryResult.promptTokens ?? result.promptTokens,
+          completionTokens:
+            retryResult.completionTokens ?? result.completionTokens,
+          totalTokens: retryResult.totalTokens ?? result.totalTokens,
         }
       );
     }
@@ -3498,59 +3871,52 @@ export async function requestAICoachRecommendations(
 
   const baseline = computeDiagnosticBaseline(sessions, currentPlan);
   const tagStats = computeTagStats(flattenAttempts(sessions.slice(-15)));
-  const tagReference = ALL_TAG_IDS.map(
-    (id) => `- "${id}": ${TAG_CATALOG[id].level} ${TAG_CATALOG[id].label}`
-  ).join('\n');
+  const tagReference = buildCompactTagCatalog();
 
-  const systemPrompt = `你是 Numa 口算教练的选题调度官。请根据用户的分层能力基线、前置知识瓶颈、错因分布与单题耗时比，推荐最值得立刻攻克的 3 个题型。
+  const systemPrompt = `你是 Numa 选题调度官。根据分层基线 lv、前置瓶颈 bn 与单题指标 tg，推荐最优先攻克的 3 个互不重复合法 tag。
 
-【合法题型清单（tag 必须严格从此列表选取）】
+【合法 tag 清单】
 ${tagReference}
 
-请严格只输出一个合法 json 对象，禁止 Markdown 代码块与额外解释：
+严格只输出合法 json（禁止代码块）：
 {
-  "summary": "20~55字中文总评：概括当前最先补哪个瓶颈、为什么这么排优先级",
+  "summary": "18~50字总评：最先补哪个瓶颈及排序依据",
   "recommendations": [
-    {
-      "tag": "sub_100_borrow",
-      "priority": "high",
-      "reason": "15~45字推荐理由，直接引用正确率/耗时比或前置瓶颈"
-    },
-    {
-      "tag": "dec_mul_int",
-      "priority": "medium",
-      "reason": "15~45字推荐理由"
-    },
-    {
-      "tag": "dec_div_exact",
-      "priority": "consolidate",
-      "reason": "15~45字巩固或进阶理由"
-    }
+    { "tag": "sub_100_borrow", "priority": "high", "reason": "12~35字推荐理由" },
+    { "tag": "dec_mul_int", "priority": "medium", "reason": "12~35字推荐理由" },
+    { "tag": "dec_div_exact", "priority": "consolidate", "reason": "12~35字巩固或进阶理由" }
   ]
-}
-
-要求：priority 仅限 "high" / "medium" / "consolidate"，推荐 3 个互不重复的合法 tag。`;
+}`;
 
   const userPayload = {
-    currentStage: currentPlan.stage_name,
-    latestDiagnosisSummary: latestDiagnosis?.diagnosis_summary ?? null,
-    levelMastery: baseline.levelMastery.filter((l) => l.total > 0),
-    prerequisiteBottlenecks: baseline.prerequisiteBottlenecks,
-    zpdFrontier: baseline.zpdFrontier,
-    algorithmicCandidates: baseline.candidateFocusTags,
-    topTagStats: tagStats.slice(0, 8).map((t) => ({
-      tag: t.tag,
-      label: t.label,
-      accuracyPct: Math.round(t.accuracy * 100),
-      speedRatio: t.speedRatio,
-      masteryScore: t.masteryScore,
-      hesitationRate: Number(t.hesitationRate.toFixed(2)),
-      trend: t.trend,
-      reason: t.priorityReason,
-    })),
+    stg: currentPlan.stage_name,
+    diag: latestDiagnosis?.diagnosis_summary?.slice(0, 120) ?? null,
+    lv: baseline.levelMastery
+      .filter((l) => l.total > 0)
+      .map(
+        (l) =>
+          `${l.level}:${l.status[0].toUpperCase()}(${l.accuracyPct}%,${l.avgSpeedRatio}x)`
+      ),
+    bn: baseline.prerequisiteBottlenecks
+      .slice(0, 3)
+      .map((b) => `${b.prereqTag}->${b.targetTag}`),
+    zpd: {
+      fl: baseline.zpdFrontier.focusLevel,
+      sl: baseline.zpdFrontier.stretchLevel,
+      adv: baseline.zpdFrontier.readyForAdvance,
+    },
+    cand: baseline.candidateFocusTags
+      .slice(0, 3)
+      .map((c) => `${c.tag}:${c.priority}`),
+    tg: tagStats
+      .slice(0, 6)
+      .map(
+        (t) =>
+          `${t.tag}|${t.level}|${Math.round(t.accuracy * 100)}%|${t.speedRatio}x|m${t.masteryScore}|h${Math.round(t.hesitationRate * 100)}%|${t.trend[0]}`
+      ),
   };
 
-  const userContent = `请结合以上数据为我生成 3 个最优先攻克的题型推荐 json：\n${JSON.stringify(
+  const userContent = `生成 3 个最优先攻克题型推荐 json：\n${JSON.stringify(
     userPayload
   )}`;
 
@@ -3589,7 +3955,7 @@ ${tagReference}
     userMessages: [{ role: 'user', content: userContent }],
     jsonMode: true,
     timeoutMs: 35000,
-    task: 'quick',
+    task: 'recommend',
   });
 
   try {
@@ -3602,7 +3968,7 @@ ${tagReference}
         userMessages: [{ role: 'user', content: userContent }],
         jsonMode: false,
         timeoutMs: 30000,
-        task: 'quick',
+        task: 'recommend',
         thinkingOverride: 'off',
       });
       return parseRecResult(retry);
@@ -3627,21 +3993,20 @@ export async function requestAICoachReply(
 
   const walkthroughSummary = lesson.walkthrough
     .slice(0, 2)
-    .map((w) => `${w.expression} = ${w.answer} (${w.steps.join(' -> ')})`)
-    .join('\n');
+    .map((w) => `${w.expression}=${w.answer}(${w.steps.slice(0, 2).join('->')})`)
+    .join('; ');
 
-  const systemPrompt = `你是 Numa 随身速算与输入习惯教练。当前正在辅导用户的专项课程如下：
-- 课程主题：${lesson.title}
-- 题型标签：${lesson.tag}
-- 核心技巧：${lesson.core_method}
-- 习惯成因：${lesson.why_it_happens}
-- 例题拆解：\n${walkthroughSummary || '暂无'}
+  const systemPrompt = `你是 Numa 速算与输入习惯教练。当前辅导课程：
+- 主题：${lesson.title} (${lesson.tag})
+- 口诀：${lesson.core_method.slice(0, 160)}
+- 成因：${lesson.why_it_happens.slice(0, 120)}
+- 例题：${walkthroughSummary || '暂无'}
 
-请用简洁温暖的中文直接回答用户追问（300字以内），优先给出具体数字拆分例子和键盘按键节奏建议。`;
+用简洁中文回答追问（220字内），多给数字拆分例子和按键节奏建议。`;
 
-  const recentHistory = history.slice(-8).map((m) => ({
+  const recentHistory = history.slice(-6).map((m) => ({
     role: m.role,
-    content: m.content,
+    content: m.content.slice(0, 320),
   }));
 
   const result = await callAIModelText({

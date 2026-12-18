@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type TouchEvent } from 'react';
+import { useEffect, useRef, type ReactNode, type TouchEvent } from 'react';
 
 export interface PagedViewportPage {
   key: string;
@@ -30,13 +30,6 @@ export function PagedViewport({
 }: PagedViewportProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
-  const [visitedKeys, setVisitedKeys] = useState<string[]>(() => [pageKey]);
-
-  useEffect(() => {
-    setVisitedKeys((prev) =>
-      prev.includes(pageKey) ? prev : [...prev, pageKey]
-    );
-  }, [pageKey]);
 
   useEffect(() => {
     if (!pages && scrollRef.current) {
@@ -93,7 +86,6 @@ export function PagedViewport({
       >
         {pages.map((p, idx) => {
           const isActive = idx === activeIndex || p.key === pageKey;
-          const isVisited = isActive || visitedKeys.includes(p.key);
           const layerState = isActive
             ? 'active'
             : idx < activeIndex
@@ -106,7 +98,7 @@ export function PagedViewport({
               aria-hidden={!isActive}
               className={`numa-page-layer overflow-y-auto overflow-x-hidden overscroll-contain numa-scroll ${contentClassName}`}
             >
-              {isVisited ? p.render() : null}
+              {p.render()}
             </div>
           );
         })}

@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Compass,
   GraduationCap,
+  Layers,
   Loader2,
   Play,
   PlugZap,
@@ -15,6 +16,7 @@ import {
   Settings2,
   Sparkles,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   AIConfig,
@@ -22,6 +24,7 @@ import type {
   AIStagePlan,
   AITechniqueLesson,
   CoachTagRecommendation,
+  DiagnosisScope,
   PlanSubTab,
   SessionRecord,
   TagId,
@@ -33,6 +36,7 @@ import {
 } from '../engine/analytics';
 import {
   describeThinkingBehavior,
+  estimateDiagnosisPromptTokens,
   getProviderMeta,
   getThinkingOptionsForModel,
   resolveEffectiveThinkingMode,
@@ -50,6 +54,8 @@ interface PlanViewProps {
   sessions: SessionRecord[];
   aiConfig: AIConfig;
   todayProgress: TodayProgress;
+  diagnosisScope: DiagnosisScope;
+  onChangeDiagnosisScope: (scope: DiagnosisScope) => void;
   diagnosisLoading: boolean;
   diagnosisError: string | null;
   diagnosisNotice: string | null;
@@ -74,7 +80,7 @@ interface PlanViewProps {
   onStartTagDrill: (tag: TagId, count: number) => void;
   onStartPlacement: () => void;
   onStartPlanDrill: () => void;
-  onRunDiagnosis: (overwriteLatest?: boolean) => void;
+  onRunDiagnosis: (scope: DiagnosisScope, overwriteLatest?: boolean) => void;
   onVerifyCurrentModel: () => Promise<ConnectionTestResult>;
   onDismissNotice: () => void;
   onChangeThinkingMode: (mode: ThinkingMode) => void;
@@ -89,6 +95,8 @@ export function PlanView({
   sessions,
   aiConfig,
   todayProgress,
+  diagnosisScope,
+  onChangeDiagnosisScope,
   diagnosisLoading,
   diagnosisError,
   diagnosisNotice,
@@ -163,8 +171,13 @@ export function PlanView({
   const archivePager = usePagination(archivedDiagnoses, 3);
 
   const eligibility = useMemo(
-    () => computeDiagnosisEligibility(sessions, latestDiagnosis),
-    [sessions, latestDiagnosis]
+    () => computeDiagnosisEligibility(sessions, diagnoses, diagnosisScope),
+    [sessions, diagnoses, diagnosisScope]
+  );
+
+  const tokenEstimate = useMemo(
+    () => estimateDiagnosisPromptTokens(sessions, currentPlan, diagnosisScope),
+    [sessions, currentPlan, diagnosisScope]
   );
 
   const lastVerified = activeProviderCfg.lastVerified;
@@ -443,6 +456,37 @@ export function PlanView({
                 />
               </div>
 
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[#71717A] dark:text-[#A1A1AA]">
+                    分析模式
+                  </span>
+                  <span className="font-num tabular-nums text-[#2563EB] dark:text-[#60A5FA] truncate">
+                    预计输入 ~{tokenEstimate.estimatedInputTokens} tok
+                    {sessions.length > 0
+                      ? diagnosisScope === 'single'
+                        ? ` · 本组 ${tokenEstimate.totalQuestions} 题`
+                        : ` · ${tokenEstimate.sessionsAnalyzed} 组压缩`
+                      : ''}
+                  </span>
+                </div>
+                <SegmentedPager
+                  size="sm"
+                  ariaLabel="AI 分析模式切换"
+                  value={diagnosisScope}
+                  onChange={onChangeDiagnosisScope}
+                  items={[
+                    { id: 'single', label: '单次分析', icon: Zap },
+                    { id: 'summary', label: '全部复盘', icon: Layers },
+                  ]}
+                />
+                <p className="text-[11px] leading-relaxed text-[#71717A] dark:text-[#A1A1AA]">
+                  {diagnosisScope === 'single'
+                    ? '默认省流模式：仅分析最近 1 组练习与极简基线差值，避免长上下文。'
+                    : '压缩全周期复盘：将全部历史分阶段浓缩为早 / 中 / 近期关键指标，严控上下文。'}
+                </p>
+              </div>
+
               {diagnosisNotice && !diagnosisError && (
                 <div
                   role="status"
@@ -477,7 +521,10 @@ export function PlanView({
                           type="button"
                           disabled={diagnosisLoading}
                           onClick={() =>
-                            onRunDiagnosis(!eligibility.canGenerateNew && eligibility.canOverwrite)
+                            onRunDiagnosis(
+                              diagnosisScope,
+                              !eligibility.canGenerateNew && eligibility.canOverwrite
+                            )
                           }
                           className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-rose-600 text-white font-medium text-xs transition-opacity hover:opacity-90 disabled:opacity-50"
                         >
@@ -516,13 +563,17 @@ export function PlanView({
                 <button
                   type="button"
                   disabled={diagnosisLoading || !eligibility.canGenerateNew}
-                  onClick={() => onRunDiagnosis(false)}
+                  onClick={() => onRunDiagnosis(diagnosisScope, false)}
                   className="numa-btn-primary w-full h-11 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-xs font-medium flex items-center justify-center gap-2 disabled:opacity-40"
                 >
                   {diagnosisLoading ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>正在分析本地答题数据...</span>
+                      <span>
+                        {diagnosisScope === 'single'
+                          ? '正在压缩分析最近练习...'
+                          : '正在压缩全周期复盘...'}
+                      </span>
                     </>
                   ) : (
                     <>
@@ -532,7 +583,9 @@ export function PlanView({
                           ? '请先完成至少 1 组练习'
                           : eligibility.reason === 'no_new_practice'
                             ? '完成新练习后可生成新档案'
-                            : '生成 AI 深度诊断与新计划'}
+                            : diagnosisScope === 'single'
+                              ? '生成单次练习 AI 诊断'
+                              : '生成全周期压缩总结复盘'}
                       </span>
                     </>
                   )}
@@ -542,11 +595,15 @@ export function PlanView({
                   <button
                     type="button"
                     disabled={diagnosisLoading}
-                    onClick={() => onRunDiagnosis(true)}
+                    onClick={() => onRunDiagnosis(diagnosisScope, true)}
                     className="w-full h-9 rounded-xl border border-[#E4E4E7] dark:border-white/[0.08] text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] flex items-center justify-center gap-1.5 disabled:opacity-40 numa-press"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>用当前模型覆盖重算（不重复归档）</span>
+                    <span>
+                      覆盖重算最近
+                      {diagnosisScope === 'single' ? '单次分析' : '全部复盘'}
+                      （不重复归档）
+                    </span>
                   </button>
                 )}
               </div>
@@ -578,9 +635,16 @@ export function PlanView({
                     <div className="space-y-3 numa-view-in">
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-2 text-xs text-[#71717A] dark:text-[#A1A1AA]">
-                          <span className="font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                            最新诊断报告
-                          </span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-semibold text-[#09090B] dark:text-[#FAFAFA] shrink-0">
+                              最新诊断报告
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded-md bg-[#EEF4FF] dark:bg-[#1E3A8A]/40 text-[#2563EB] dark:text-[#93C5FD] text-[10px] font-medium shrink-0">
+                              {(latestDiagnosis.scope ?? 'summary') === 'single'
+                                ? '单次分析'
+                                : '全部复盘'}
+                            </span>
+                          </div>
                           <span className="font-num tabular-nums truncate">
                             {new Date(latestDiagnosis.createdAt).toLocaleDateString('zh-CN')}
                             {typeof latestDiagnosis.sourceSessionCount === 'number'
@@ -597,6 +661,15 @@ export function PlanView({
                           {typeof latestDiagnosis.latencyMs === 'number' && (
                             <span>· {latestDiagnosis.latencyMs}ms</span>
                           )}
+                          {typeof latestDiagnosis.promptTokens === 'number' &&
+                          typeof latestDiagnosis.completionTokens === 'number' ? (
+                            <span>
+                              · {latestDiagnosis.promptTokens}+{latestDiagnosis.completionTokens} tok
+                            </span>
+                          ) : typeof latestDiagnosis.totalTokens === 'number' &&
+                            latestDiagnosis.totalTokens > 0 ? (
+                            <span>· {latestDiagnosis.totalTokens} tok</span>
+                          ) : null}
                           {latestDiagnosis.thoughtTokens ? (
                             <span>· 思考 {latestDiagnosis.thoughtTokens} tok</span>
                           ) : null}
@@ -720,8 +793,15 @@ export function PlanView({
                                 className="w-full flex items-center justify-between gap-2 text-left"
                               >
                                 <div className="min-w-0">
-                                  <div className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
-                                    {d.next_stage.stage_name}
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="px-1.5 py-0.5 rounded bg-[#F4F4F5] dark:bg-white/[0.06] text-[10px] font-medium text-[#52525B] dark:text-[#A1A1AA] shrink-0">
+                                      {(d.scope ?? 'summary') === 'single'
+                                        ? '单次'
+                                        : '复盘'}
+                                    </span>
+                                    <span className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
+                                      {d.next_stage.stage_name}
+                                    </span>
                                   </div>
                                   <div className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] mt-0.5 truncate">
                                     {new Date(d.createdAt).toLocaleString('zh-CN', {
@@ -733,6 +813,10 @@ export function PlanView({
                                     · {d.resolvedModel ?? d.model}
                                     {typeof d.latencyMs === 'number'
                                       ? ` · ${d.latencyMs}ms`
+                                      : ''}
+                                    {typeof d.totalTokens === 'number' &&
+                                    d.totalTokens > 0
+                                      ? ` · ${d.totalTokens} tok`
                                       : ''}
                                     {' · '}目标{' '}
                                     {Math.round(d.next_stage.target_accuracy * 100)}%/

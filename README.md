@@ -78,6 +78,12 @@ npm version minor --no-git-tag-version
 
 ## 更新日志
 
+### `v1.2.3`
+
+- **双模式压缩 AI 分析（默认单次低耗）**：将 AI 诊断拆分为「单次分析（默认）」与「全部复盘」双模式；「单次分析」仅上传最近 1 组练习与极简基线差值；「全部复盘」通过 [`buildCompressedDiagnosisPayload`](src/engine/analytics.ts) 将全量历史按早/中/近期分期为 $O(1)$ 有界负载（50 组千题负载压缩在 `1,000` Token 内），并同步精简精讲与选题提示词，支持实时展示输入 Token 预估与实际消耗。
+- **DeepSeek 默认省流关闭思考与输出上限锁定**：更新 [`resolveTaskThinkingMode`](src/engine/aiService.ts) 与 [`resolveMaxOutputTokens`](src/engine/aiService.ts)，DeepSeek（含自定义与硅基流动渠道下的 `deepseek-flash` / `deepseek-v4`）在默认 `auto` 档位全任务显式发送 `thinking: { type: 'disabled' }`（并在兼容网关返回 400 时回退 `reasoning_effort: 'none'`），同时为所有请求显式传入有界 `max_tokens` / `maxOutputTokens`，杜绝服务端 64K 默认额度跑满。
+- **底部导航与分页切换丝滑升级**：移除主导航与 [`PagedViewport`](src/components/PagedViewport.tsx) 懒挂载，4 大主页面与子分页全量预挂载配合三态方向性水平交错滑移与微缩放（`--ease-dock`），升级 [`BottomNav`](src/components/BottomNav.tsx) 弹簧胶囊指示器与图标微抬反馈，并在设置页加入后台可见性拦截防止首屏触发模型抓取请求。
+
 ### `v1.2.2`
 
 - **AI 精讲解析加固与 DeepSeek 配额控制**：重写 [`stripThinkingTags`](src/engine/aiService.ts) 与 `repairJsonText`，修复 `<think>` 未闭合、未转义换行/制表符、尾随逗号与 LaTeX 符号（`\times` / `\div`）引起的解析失败，并兼容常见包装节点与驼峰别名；移除 `max_tokens: 2048` 截断上限并按任务分级限制 DeepSeek 思考额度（`test`/`quick`/`chat` 默认关闭，`lesson` 最高 `low`）。

@@ -757,7 +757,7 @@ export function DrillSession({
             className="numa-btn-primary w-full h-11 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-sm font-medium flex items-center justify-center gap-2"
           >
             <Sparkles className="w-4 h-4" />
-            <span>前往 AI 诊断与阶段计划</span>
+            <span>单次 AI 分析与下阶段计划</span>
             <ArrowRight className="w-4 h-4" />
           </button>
           <div className="grid grid-cols-2 gap-2.5">
