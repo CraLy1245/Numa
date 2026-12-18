@@ -355,7 +355,7 @@ export function SettingsView({
   };
 
   const appVersion =
-    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.0';
+    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.2';
 
   const aiTabDot =
     activeCfg.lastVerified && activeCfg.lastVerified.model === activeModel
