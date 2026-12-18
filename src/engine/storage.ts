@@ -3,6 +3,8 @@ import type {
   AIStagePlan,
   AITechniqueLesson,
   AttemptRecord,
+  CoachRecommendationState,
+  CoachTagRecommendation,
   FetchedModelInfo,
   InputStep,
   LevelId,
@@ -206,6 +208,68 @@ export function sanitizeLessons(val: unknown): AITechniqueLesson[] {
   return clean;
 }
 
+export function sanitizeCoachRecommendations(
+  val: unknown
+): CoachRecommendationState | undefined {
+  if (!val || typeof val !== 'object') return undefined;
+  const rec = val as Record<string, unknown>;
+  const rawItems = Array.isArray(rec.items) ? rec.items : [];
+  const items: CoachTagRecommendation[] = [];
+  const seen = new Set<TagId>();
+
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const tag = typeof obj.tag === 'string' ? (obj.tag.trim() as TagId) : null;
+    if (!tag || !(tag in TAG_CATALOG) || seen.has(tag)) continue;
+    const priority =
+      obj.priority === 'high' ||
+      obj.priority === 'medium' ||
+      obj.priority === 'consolidate'
+        ? obj.priority
+        : 'medium';
+    const reason =
+      typeof obj.reason === 'string' ? obj.reason.trim() : '';
+    if (!reason) continue;
+    const source =
+      obj.source === 'ai_coach' ||
+      obj.source === 'ai_diagnosis' ||
+      obj.source === 'algorithm'
+        ? obj.source
+        : undefined;
+    seen.add(tag);
+    items.push({
+      tag,
+      priority,
+      reason,
+      ...(source ? { source } : {}),
+    });
+    if (items.length >= 5) break;
+  }
+
+  if (items.length === 0) return undefined;
+
+  return {
+    updatedAt:
+      typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt)
+        ? rec.updatedAt
+        : Date.now(),
+    ...(typeof rec.providerName === 'string' && rec.providerName.trim()
+      ? { providerName: rec.providerName.trim() }
+      : {}),
+    ...(typeof rec.model === 'string' && rec.model.trim()
+      ? { model: rec.model.trim() }
+      : {}),
+    ...(typeof rec.resolvedModel === 'string' && rec.resolvedModel.trim()
+      ? { resolvedModel: rec.resolvedModel.trim() }
+      : {}),
+    ...(typeof rec.summary === 'string' && rec.summary.trim()
+      ? { summary: rec.summary.trim() }
+      : {}),
+    items,
+  };
+}
+
 export function createInitialState(): NumaState {
   return {
     settings: {
@@ -220,6 +284,7 @@ export function createInitialState(): NumaState {
     currentPlan: DEFAULT_PLAN,
     diagnoses: [],
     lessons: [],
+    coachRecommendations: undefined,
     placementCompleted: false,
     estimatedLevel: 'L1',
     resolvedReviewMap: {},
@@ -282,6 +347,9 @@ export function normalizeLoadedState(raw: unknown): NumaState {
         : DEFAULT_PLAN,
       diagnoses: Array.isArray(parsed.diagnoses) ? parsed.diagnoses : [],
       lessons: sanitizeLessons(parsed.lessons),
+      coachRecommendations: sanitizeCoachRecommendations(
+        parsed.coachRecommendations
+      ),
       placementCompleted: Boolean(parsed.placementCompleted),
       estimatedLevel: parsed.estimatedLevel ?? 'L1',
       resolvedReviewMap:
@@ -516,6 +584,9 @@ export function createBackupPayload(
       currentPlan: state.currentPlan,
       diagnoses: state.diagnoses,
       lessons: sanitizeLessons(state.lessons),
+      coachRecommendations: sanitizeCoachRecommendations(
+        state.coachRecommendations
+      ),
       placementCompleted: state.placementCompleted,
       estimatedLevel: state.estimatedLevel,
       resolvedReviewMap: state.resolvedReviewMap,
@@ -611,6 +682,10 @@ export function parseBackupPayload(
       d.lessons !== undefined
         ? sanitizeLessons(d.lessons)
         : sanitizeLessons(currentState.lessons),
+    coachRecommendations:
+      d.coachRecommendations !== undefined
+        ? sanitizeCoachRecommendations(d.coachRecommendations)
+        : sanitizeCoachRecommendations(currentState.coachRecommendations),
     placementCompleted:
       typeof d.placementCompleted === 'boolean'
         ? d.placementCompleted
@@ -845,6 +920,26 @@ export function buildSampleDemoData(): Pick<
           '借位减法用「凑整补差法」：例如 73 - 28，先算 73 - 30 = 43，再把多减的 2 加回来得 45，避免十位退位出错。',
           '小数乘整数采用「先整后点」：计算 2.4 × 5 时先算 24 × 5 = 120，因数有 1 位小数，从右往左移 1 位直接得 12。',
           '一位小数除法同步放大 10 倍：看到 3.6 ÷ 0.9 立刻在脑中转化为 36 ÷ 9 = 4，直接套用九九表秒答。',
+        ],
+        recommended_focus_tags: [
+          {
+            tag: 'sub_100_borrow',
+            priority: 'high',
+            reason: '借位减法偶发十位忘退 1 且需退格自纠，建议改用凑整补差法提速。',
+            source: 'ai_diagnosis',
+          },
+          {
+            tag: 'dec_mul_int',
+            priority: 'medium',
+            reason: '整数积末尾带 0 时易错点小数位（如 2.4 × 5 误写 1.2），需专项巩固定位。',
+            source: 'ai_diagnosis',
+          },
+          {
+            tag: 'dec_div_exact',
+            priority: 'consolidate',
+            reason: '当前正确率已稳定，可结合同倍扩整数心算把均耗进一步压至 2.2s 内。',
+            source: 'ai_diagnosis',
+          },
         ],
         next_stage: nextPlan,
         providerName: '示例诊断（演示数据）',

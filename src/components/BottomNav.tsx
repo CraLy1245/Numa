@@ -32,14 +32,14 @@ export function BottomNav({
       className="shrink-0 relative z-30 w-full numa-nav-dock pb-safe"
     >
       <div className="relative grid grid-cols-4 h-[60px] mx-2">
-        {/* Sliding optical capsule & top cobalt micro-beam */}
+        {/* Sliding capsule & top cobalt accent bar */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-0 flex flex-col items-center justify-center"
           style={{
             width: '25%',
             transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
-            transition: 'transform 300ms var(--ease-out-expo)',
+            transition: 'transform 260ms var(--ease-spring)',
           }}
         >
           <span className="numa-nav-beam absolute top-0" />
@@ -58,7 +58,7 @@ export function BottomNav({
               className="relative z-10 flex flex-col items-center justify-center min-h-[48px] group focus-visible:outline-none"
             >
               <span
-                className={`flex flex-col items-center justify-center gap-1 transition-[color,transform] duration-150 ease-out group-active:scale-[0.93] ${
+                className={`flex flex-col items-center justify-center gap-1 transition-[color,transform] duration-150 ease-out group-active:scale-[0.94] ${
                   isActive
                     ? 'text-[#09090B] dark:text-[#FAFAFA]'
                     : 'text-[#8E8E98] dark:text-[#71717A] group-hover:text-[#3F3F46] dark:group-hover:text-[#A1A1AA]'
@@ -77,7 +77,7 @@ export function BottomNav({
                       aria-hidden="true"
                       className={`absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full ring-2 ring-white dark:ring-[#07070A] ${
                         planDot === 'loading'
-                          ? 'bg-[#2563EB] dark:bg-[#60A5FA] animate-pulse'
+                          ? 'bg-[#2563EB] dark:bg-[#60A5FA]'
                           : planDot === 'error'
                             ? 'bg-rose-500'
                             : 'bg-emerald-500'

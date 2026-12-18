@@ -398,91 +398,93 @@ export function SettingsView({
         pageKey={activeSubTab}
         onChangeIndex={(idx) => onChangeSubTab(SETTINGS_PAGES[idx])}
         contentClassName="px-5 pb-4 space-y-3.5"
-      >
-        {activeSubTab === 'general' && (
-          <>
-            <section className="numa-surface rounded-2xl divide-y divide-[#EAEAEA] dark:divide-white/[0.06]">
-              <div className="p-4 flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                    界面外观
+        pages={[
+          {
+            key: 'general',
+            render: () => (
+              <>
+                <section className="numa-surface rounded-2xl divide-y divide-[#EAEAEA] dark:divide-white/[0.06]">
+                  <div className="p-4 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
+                        界面外观
+                      </div>
+                      <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+                        浅色或 OLED 纯黑模式
+                      </div>
+                    </div>
+                    <div className="w-[116px] shrink-0" data-no-swipe="true">
+                      <SegmentedPager
+                        size="sm"
+                        ariaLabel="界面外观切换"
+                        value={settings.theme}
+                        onChange={(theme) => onUpdateSettings({ theme })}
+                        items={[
+                          { id: 'light', label: '浅色' },
+                          { id: 'dark', label: '纯黑' },
+                        ]}
+                      />
+                    </div>
                   </div>
-                  <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-                    浅色或 OLED 纯黑模式
-                  </div>
-                </div>
-                <div className="w-[116px] shrink-0" data-no-swipe="true">
-                  <SegmentedPager
-                    size="sm"
-                    ariaLabel="界面外观切换"
-                    value={settings.theme}
-                    onChange={(theme) => onUpdateSettings({ theme })}
-                    items={[
-                      { id: 'light', label: '浅色' },
-                      { id: 'dark', label: '纯黑' },
-                    ]}
-                  />
-                </div>
-              </div>
 
-              <div className="p-4 flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                    自动判定切题
+                  <div className="p-4 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
+                        自动判定切题
+                      </div>
+                      <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+                        输入匹配答案后毫秒级闪绿进入下一题
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.autoJudge}
+                      aria-label="切换自动判定模式"
+                      onClick={() =>
+                        onUpdateSettings({ autoJudge: !settings.autoJudge })
+                      }
+                      className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-200 shrink-0 ${
+                        settings.autoJudge
+                          ? 'bg-[#2563EB]'
+                          : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
+                      }`}
+                    >
+                      <span
+                        className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform duration-200 ease-out ${
+                          settings.autoJudge ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
                   </div>
-                  <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-                    输入匹配答案后毫秒级闪绿进入下一题
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.autoJudge}
-                  aria-label="切换自动判定模式"
-                  onClick={() =>
-                    onUpdateSettings({ autoJudge: !settings.autoJudge })
-                  }
-                  className={`w-11 h-6 rounded-full p-0.5 transition-all duration-200 shrink-0 ${
-                    settings.autoJudge
-                      ? 'bg-[#2563EB] shadow-[0_0_12px_rgba(37,99,235,0.45)]'
-                      : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
-                  }`}
-                >
-                  <span
-                    className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform duration-200 ease-out ${
-                      settings.autoJudge ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
 
-              <div className="p-4 flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                    按键音效
-                  </div>
-                  <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-                    清脆按键音与答对/答错微提示音
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.soundFeedback}
-                  aria-label="切换按键轻音反馈"
-                  onClick={() =>
-                    onUpdateSettings({ soundFeedback: !settings.soundFeedback })
-                  }
-                  className={`w-11 h-6 rounded-full p-0.5 transition-all duration-200 shrink-0 ${
-                    settings.soundFeedback
-                      ? 'bg-[#2563EB] shadow-[0_0_12px_rgba(37,99,235,0.45)]'
-                      : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
-                  }`}
-                >
-                  <span
-                    className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform duration-200 ease-out ${
-                      settings.soundFeedback ? 'translate-x-5' : 'translate-x-0'
-                    }`}
+                  <div className="p-4 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
+                        按键音效
+                      </div>
+                      <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+                        清脆按键音与答对/答错微提示音
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.soundFeedback}
+                      aria-label="切换按键轻音反馈"
+                      onClick={() =>
+                        onUpdateSettings({ soundFeedback: !settings.soundFeedback })
+                      }
+                      className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-200 shrink-0 ${
+                        settings.soundFeedback
+                          ? 'bg-[#2563EB]'
+                          : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
+                      }`}
+                    >
+                      <span
+                        className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform duration-200 ease-out ${
+                          settings.soundFeedback ? 'translate-x-5' : 'translate-x-0'
+                        }`}
                   />
                 </button>
               </div>
@@ -527,11 +529,13 @@ export function SettingsView({
                 v{appVersion}
               </span>
             </section>
-          </>
-        )}
-
-        {activeSubTab === 'ai' && (
-          <section className="numa-surface rounded-2xl p-4 space-y-3.5">
+              </>
+            ),
+          },
+          {
+            key: 'ai',
+            render: () => (
+              <section className="numa-surface rounded-2xl p-4 space-y-3.5">
             <div>
               <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
                 AI 模型接口 (BYOK)
@@ -1013,10 +1017,12 @@ export function SettingsView({
               </span>
             </button>
           </section>
-        )}
-
-        {activeSubTab === 'network' && (
-          <section className="numa-surface rounded-2xl p-4 space-y-3.5">
+            ),
+          },
+          {
+            key: 'network',
+            render: () => (
+              <section className="numa-surface rounded-2xl p-4 space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
                 <Wifi className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
@@ -1089,42 +1095,52 @@ export function SettingsView({
                   })}
                 </div>
 
-                <div className="grid grid-cols-[84px_1fr_76px] gap-2">
-                  <select
-                    aria-label="代理协议"
-                    value={proxyCfg.protocol}
-                    onChange={(e) =>
-                      updateProxy({
-                        protocol: e.target.value === 'socks' ? 'socks' : 'http',
-                      })
-                    }
-                    className="h-9 px-2 rounded-lg border border-[#EAEAEA] dark:border-white/[0.08] bg-white dark:bg-[#131317] text-xs font-num text-[#09090B] dark:text-[#FAFAFA]"
-                  >
-                    <option value="http">HTTP</option>
-                    <option value="socks">SOCKS5</option>
-                  </select>
-                  <input
-                    type="text"
-                    aria-label="代理主机地址"
-                    value={proxyCfg.host}
-                    onChange={(e) => updateProxy({ host: e.target.value })}
-                    placeholder="127.0.0.1"
-                    className="h-9 px-2.5 rounded-lg border border-[#EAEAEA] dark:border-white/[0.08] bg-white dark:bg-[#131317] text-xs font-num text-[#09090B] dark:text-[#FAFAFA]"
-                  />
-                  <input
-                    type="number"
-                    aria-label="代理端口"
-                    min={1}
-                    max={65535}
-                    value={proxyCfg.port}
-                    onChange={(e) => {
-                      const p = parseInt(e.target.value, 10);
-                      if (Number.isFinite(p)) {
-                        updateProxy({ port: Math.max(1, Math.min(65535, p)) });
-                      }
-                    }}
-                    className="h-9 px-2 rounded-lg border border-[#EAEAEA] dark:border-white/[0.08] bg-white dark:bg-[#131317] text-xs font-num text-[#09090B] dark:text-[#FAFAFA]"
-                  />
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                      代理协议
+                    </span>
+                    <div className="w-[136px] shrink-0" data-no-swipe="true">
+                      <SegmentedPager
+                        size="sm"
+                        ariaLabel="代理协议"
+                        value={proxyCfg.protocol}
+                        onChange={(protocol) =>
+                          updateProxy({
+                            protocol: protocol === 'socks' ? 'socks' : 'http',
+                          })
+                        }
+                        items={[
+                          { id: 'http', label: 'HTTP' },
+                          { id: 'socks', label: 'SOCKS5' },
+                        ]}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-[1fr_84px] gap-2">
+                    <input
+                      type="text"
+                      aria-label="代理主机地址"
+                      value={proxyCfg.host}
+                      onChange={(e) => updateProxy({ host: e.target.value })}
+                      placeholder="127.0.0.1"
+                      className="h-9 px-2.5 rounded-lg border border-[#EAEAEA] dark:border-white/[0.08] bg-white dark:bg-[#131317] text-xs font-num text-[#09090B] dark:text-[#FAFAFA]"
+                    />
+                    <input
+                      type="number"
+                      aria-label="代理端口"
+                      min={1}
+                      max={65535}
+                      value={proxyCfg.port}
+                      onChange={(e) => {
+                        const p = parseInt(e.target.value, 10);
+                        if (Number.isFinite(p)) {
+                          updateProxy({ port: Math.max(1, Math.min(65535, p)) });
+                        }
+                      }}
+                      className="h-9 px-2 rounded-lg border border-[#EAEAEA] dark:border-white/[0.08] bg-white dark:bg-[#131317] text-xs font-num text-[#09090B] dark:text-[#FAFAFA]"
+                    />
+                  </div>
                 </div>
               </div>
             )}
@@ -1216,36 +1232,38 @@ export function SettingsView({
               </div>
             )}
           </section>
-        )}
+            ),
+          },
+          {
+            key: 'data',
+            render: () => (
+              <>
+                <section className="numa-surface rounded-2xl p-4 space-y-4">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                      本地数据管理
+                    </h2>
+                    <p className="mt-1 text-xs text-[#71717A] dark:text-[#A1A1AA]">
+                      当前本地保存了 {sessionCount} 组训练记录，支持导出 JSON 迁移至其他设备。
+                    </p>
+                  </div>
 
-        {activeSubTab === 'data' && (
-          <>
-            <section className="numa-surface rounded-2xl p-4 space-y-4">
-              <div>
-                <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                  本地数据管理
-                </h2>
-                <p className="mt-1 text-xs text-[#71717A] dark:text-[#A1A1AA]">
-                  当前本地保存了 {sessionCount} 组训练记录，支持导出 JSON 迁移至其他设备。
-                </p>
-              </div>
-
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-[#52525B] dark:text-[#A1A1AA]">
-                  导出文件包含 API Key（默认脱敏）
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={includeKeysInBackup}
-                  aria-label="导出备份包含 API Key"
-                  onClick={() => setIncludeKeysInBackup((v) => !v)}
-                  className={`w-11 h-6 rounded-full p-0.5 transition-all duration-200 shrink-0 ${
-                    includeKeysInBackup
-                      ? 'bg-[#2563EB] shadow-[0_0_12px_rgba(37,99,235,0.45)]'
-                      : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
-                  }`}
-                >
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs text-[#52525B] dark:text-[#A1A1AA]">
+                      导出文件包含 API Key（默认脱敏）
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={includeKeysInBackup}
+                      aria-label="导出备份包含 API Key"
+                      onClick={() => setIncludeKeysInBackup((v) => !v)}
+                      className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-200 shrink-0 ${
+                        includeKeysInBackup
+                          ? 'bg-[#2563EB]'
+                          : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
+                      }`}
+                    >
                   <span
                     className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform duration-200 ease-out ${
                       includeKeysInBackup ? 'translate-x-5' : 'translate-x-0'
@@ -1397,9 +1415,11 @@ export function SettingsView({
             <footer className="pt-1 text-center text-[11px] font-num tabular-nums text-[#A1A1AA] dark:text-[#71717A]">
               Numa v{appVersion} · 本地毫秒出题引擎
             </footer>
-          </>
-        )}
-      </PagedViewport>
+              </>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 }

@@ -15,7 +15,6 @@ import { LEVEL_CATALOG } from '../engine/tagCatalog';
 import type { TodayProgress } from '../engine/analytics';
 import { PagedViewport } from './PagedViewport';
 import { SegmentedPager } from './SegmentedPager';
-import { useSpotlight } from './useSpotlight';
 
 interface TrainViewProps {
   theme: 'light' | 'dark';
@@ -59,8 +58,6 @@ export function TrainView({
   onStartLevelDrill,
 }: TrainViewProps) {
   const [subTab, setSubTab] = useState<TrainSubTab>('focus');
-  const heroSpot = useSpotlight();
-  const levelSpot = useSpotlight();
 
   const dailyPct = Math.min(
     100,
@@ -87,7 +84,7 @@ export function TrainView({
             </h1>
             <span
               aria-hidden="true"
-              className="w-1.5 h-1.5 rounded-full bg-[#2563EB] dark:bg-[#60A5FA] shadow-[0_0_8px_rgba(37,99,235,0.65)]"
+              className="w-1.5 h-1.5 rounded-full bg-[#2563EB] dark:bg-[#60A5FA]"
             />
           </div>
           <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5 font-num tabular-nums">
@@ -131,14 +128,13 @@ export function TrainView({
         pageKey={subTab}
         onChangeIndex={(idx) => setSubTab(TRAIN_PAGES[idx])}
         contentClassName="px-5 pb-4 space-y-3.5"
-      >
-        {subTab === 'focus' ? (
-          <>
-            {/* Luminous Hero Card */}
-            <section
-              {...heroSpot}
-              className="numa-surface-hero numa-spotlight rounded-2xl p-5 space-y-4"
-            >
+        pages={[
+          {
+            key: 'focus',
+            render: () => (
+              <>
+                {/* Crisp Hero Card */}
+                <section className="numa-surface-hero rounded-2xl p-5 space-y-4">
               {!placementCompleted ? (
                 <>
                   <div className="space-y-1.5">
@@ -319,74 +315,79 @@ export function TrainView({
                 </button>
               )}
             </div>
-          </>
-        ) : (
-          <section className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">
-                智能倾角加权弱项 · L1–L6
-              </span>
+              </>
+            ),
+          },
+          {
+            key: 'levels',
+            render: () => (
+              <section className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                    智能倾角加权弱项 · L1–L6
+                  </span>
 
-              <div className="w-[152px] shrink-0" data-no-swipe="true">
-                <SegmentedPager
-                  size="sm"
-                  ariaLabel="自由练每组题量"
-                  items={COUNT_ITEMS}
-                  value={String(defaultQuestionCount)}
-                  onChange={(val) => onSetQuestionCount(Number(val))}
-                />
-              </div>
-            </div>
+                  <div className="w-[152px] shrink-0" data-no-swipe="true">
+                    <SegmentedPager
+                      size="sm"
+                      ariaLabel="自由练每组题量"
+                      items={COUNT_ITEMS}
+                      value={String(defaultQuestionCount)}
+                      onChange={(val) => onSetQuestionCount(Number(val))}
+                    />
+                  </div>
+                </div>
 
-            <div className="grid grid-cols-2 gap-2.5 numa-stagger">
-              {LEVEL_CATALOG.map((lvl) => {
-                const isCurrentLevel =
-                  placementCompleted && lvl.id === estimatedLevel;
-                return (
-                  <button
-                    key={lvl.id}
-                    type="button"
-                    {...levelSpot}
-                    onClick={() => onStartLevelDrill(lvl.id)}
-                    className={`numa-surface numa-spotlight rounded-2xl p-3.5 text-left numa-press group ${
-                      isCurrentLevel
-                        ? '!border-[#2563EB]/45 dark:!border-[#60A5FA]/40'
-                        : ''
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`px-2 h-6 rounded-lg inline-flex items-center justify-center text-xs font-semibold font-num ${
-                            isCurrentLevel
-                              ? 'bg-[#2563EB]/12 text-[#2563EB] dark:bg-[#3B82F6]/20 dark:text-[#60A5FA]'
-                              : 'bg-[#F4F4F6] dark:bg-white/[0.06] text-[#09090B] dark:text-[#FAFAFA]'
-                          }`}
-                        >
-                          {lvl.id}
-                        </span>
-                        {isCurrentLevel && (
-                          <span className="text-[10px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
-                            当前
-                          </span>
-                        )}
-                      </div>
-                      <ChevronRight className="w-3.5 h-3.5 text-[#A1A1AA] group-hover:translate-x-0.5 transition-transform shrink-0" />
-                    </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {LEVEL_CATALOG.map((lvl) => {
+                    const isCurrentLevel =
+                      placementCompleted && lvl.id === estimatedLevel;
+                    return (
+                      <button
+                        key={lvl.id}
+                        type="button"
+                        onClick={() => onStartLevelDrill(lvl.id)}
+                        className={`numa-surface rounded-2xl p-3.5 text-left numa-press group ${
+                          isCurrentLevel
+                            ? '!border-[#2563EB]/45 dark:!border-[#60A5FA]/40'
+                            : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`px-2 h-6 rounded-lg inline-flex items-center justify-center text-xs font-semibold font-num ${
+                                isCurrentLevel
+                                  ? 'bg-[#2563EB]/12 text-[#2563EB] dark:bg-[#3B82F6]/20 dark:text-[#60A5FA]'
+                                  : 'bg-[#F4F4F6] dark:bg-white/[0.06] text-[#09090B] dark:text-[#FAFAFA]'
+                              }`}
+                            >
+                              {lvl.id}
+                            </span>
+                            {isCurrentLevel && (
+                              <span className="text-[10px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
+                                当前
+                              </span>
+                            )}
+                          </div>
+                          <ChevronRight className="w-3.5 h-3.5 text-[#A1A1AA] group-hover:translate-x-0.5 transition-transform shrink-0" />
+                        </div>
 
-                    <div className="mt-2.5 text-[13px] font-semibold leading-snug text-[#09090B] dark:text-[#FAFAFA] truncate">
-                      {lvl.title}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
-                      {lvl.subtitle}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        )}
-      </PagedViewport>
+                        <div className="mt-2.5 text-[13px] font-semibold leading-snug text-[#09090B] dark:text-[#FAFAFA] truncate">
+                          {lvl.title}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
+                          {lvl.subtitle}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 }

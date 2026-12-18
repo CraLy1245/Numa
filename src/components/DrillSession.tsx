@@ -445,12 +445,6 @@ export function DrillSession({
 
     return (
       <div className="flex flex-col h-dvh bg-[#F8F9FB] dark:bg-[#000000] overflow-hidden numa-view-in relative">
-        <div
-          aria-hidden="true"
-          className="numa-ambient-layer"
-          data-accent={accuracyPct >= 90 ? 'goal-met' : 'train'}
-        />
-
         <header className="shrink-0 relative z-10 pt-safe-bar border-b border-[#EAEAEA] dark:border-white/[0.07]">
           <div className="flex items-center justify-between px-5 h-13">
             <span className="text-sm font-medium text-[#71717A] dark:text-[#A1A1AA]">
@@ -496,9 +490,11 @@ export function DrillSession({
           onChangeIndex={(idx) => setSummaryTab(SUMMARY_PAGES[idx])}
           className="relative z-10"
           contentClassName="px-5 py-2 space-y-3.5"
-        >
-          {summaryTab === 'summary' && (
-            <>
+          pages={[
+            {
+              key: 'summary',
+              render: () => (
+                <>
               <div>
                 <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">
                   {finishedSession.stageName}
@@ -612,73 +608,131 @@ export function DrillSession({
                   </p>
                 </div>
               )}
-            </>
-          )}
-
-          {summaryTab === 'mistakes' && (
-            <section className="numa-surface rounded-2xl p-4 space-y-2.5">
-              {mistakes.length === 0 ? (
-                <div className="py-8 text-center space-y-2">
-                  <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400 mx-auto" />
-                  <div className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                    本组全部一次过关，无错题记录
-                  </div>
-                  <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">
-                    可切换「回放」查看每道题的首键思考与键入耗时分布。
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="divide-y divide-[#EAEAEA] dark:divide-white/[0.06]">
-                    {mistakesPager.pageItems.map((m) => {
-                      const pattern =
-                        m.errorPattern ??
-                        classifyErrorPattern(m.userInput, m.correctAnswer);
-                      const trace = formatInputPathTrace(m);
-                      return (
-                        <div key={m.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="text-base font-medium font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-                                {m.expression} ={' '}
-                                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                                  {m.correctAnswer}
-                                </span>
-                              </div>
-                              <div className="mt-0.5 text-xs text-[#71717A] dark:text-[#A1A1AA] flex items-center flex-wrap gap-1.5">
-                                <span>
-                                  {TAG_CATALOG[m.primaryTag]?.label ?? m.primaryTag}
-                                </span>
-                                <span>·</span>
-                                <span>
-                                  误作答{' '}
-                                  <span className="font-num tabular-nums text-rose-600 dark:text-rose-400">
-                                    {m.userInput || '跳过'}
+                </>
+              ),
+            },
+            {
+              key: 'mistakes',
+              render: () => (
+                <section className="numa-surface rounded-2xl p-4 space-y-2.5">
+                  {mistakes.length === 0 ? (
+                    <div className="py-8 text-center space-y-2">
+                      <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400 mx-auto" />
+                      <div className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                        本组全部一次过关，无错题记录
+                      </div>
+                      <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">
+                        可切换「回放」查看每道题的首键思考与键入耗时分布。
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="divide-y divide-[#EAEAEA] dark:divide-white/[0.06]">
+                        {mistakesPager.pageItems.map((m) => {
+                          const pattern =
+                            m.errorPattern ??
+                            classifyErrorPattern(m.userInput, m.correctAnswer);
+                          const trace = formatInputPathTrace(m);
+                          return (
+                            <div key={m.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-base font-medium font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
+                                    {m.expression} ={' '}
+                                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                      {m.correctAnswer}
+                                    </span>
+                                  </div>
+                                  <div className="mt-0.5 text-xs text-[#71717A] dark:text-[#A1A1AA] flex items-center flex-wrap gap-1.5">
+                                    <span>
+                                      {TAG_CATALOG[m.primaryTag]?.label ?? m.primaryTag}
+                                    </span>
+                                    <span>·</span>
+                                    <span>
+                                      误作答{' '}
+                                      <span className="font-num tabular-nums text-rose-600 dark:text-rose-400">
+                                        {m.userInput || '跳过'}
+                                      </span>
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-[10px] text-rose-700 dark:text-rose-300">
+                                      {ERROR_PATTERN_LABELS[pattern]}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="text-xs font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
+                                    {(m.durationMs / 1000).toFixed(1)}s
                                   </span>
-                                </span>
-                                <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-[10px] text-rose-700 dark:text-rose-300">
-                                  {ERROR_PATTERN_LABELS[pattern]}
-                                </span>
+                                  {onOpenCoachForTag && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenCoachForTag(m.primaryTag)}
+                                      className="inline-flex items-center gap-1 px-2 h-7 rounded-lg bg-[#F4F4F5] dark:bg-white/[0.06] text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA] numa-press"
+                                    >
+                                      <GraduationCap className="w-3 h-3" />
+                                      <span>学技巧</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="text-[11px] font-num tabular-nums text-[#52525B] dark:text-[#A1A1AA] bg-[#F4F5F8] dark:bg-white/[0.04] rounded-lg px-2.5 py-1.5 break-all">
+                                路径：{trace}
                               </div>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="text-xs font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
-                                {(m.durationMs / 1000).toFixed(1)}s
+                          );
+                        })}
+                      </div>
+
+                      <ListPager
+                        page={mistakesPager.page}
+                        totalPages={mistakesPager.totalPages}
+                        onChange={mistakesPager.setPage}
+                      />
+                    </>
+                  )}
+                </section>
+              ),
+            },
+            {
+              key: 'traces',
+              render: () => (
+                <section className="numa-surface rounded-2xl p-4 space-y-2">
+                  <div className="divide-y divide-[#EAEAEA] dark:divide-white/[0.06]">
+                    {tracesPager.pageItems.map((r, rIdx) => {
+                      const globalIdx = tracesPager.page * 5 + rIdx + 1;
+                      return (
+                        <div key={r.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0 font-num tabular-nums">
+                              <span className="text-[#A1A1AA] text-[11px]">
+                                #{globalIdx}
                               </span>
-                              {onOpenCoachForTag && (
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenCoachForTag(m.primaryTag)}
-                                  className="inline-flex items-center gap-1 px-2 h-7 rounded-lg bg-[#F4F4F5] dark:bg-white/[0.06] text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA] numa-press"
-                                >
-                                  <GraduationCap className="w-3 h-3" />
-                                  <span>学技巧</span>
-                                </button>
-                              )}
+                              <span className="font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                                {r.expression} = {r.correctAnswer}
+                              </span>
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded ${
+                                  r.isCorrect
+                                    ? r.selfCorrected
+                                      ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                                      : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                                }`}
+                              >
+                                {r.isCorrect
+                                  ? r.selfCorrected
+                                    ? '改对'
+                                    : '一次对'
+                                  : '错题'}
+                              </span>
                             </div>
+                            <span className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] shrink-0">
+                              首键 {((r.firstKeyMs ?? r.durationMs) / 1000).toFixed(2)}s · 总{' '}
+                              {(r.durationMs / 1000).toFixed(2)}s
+                            </span>
                           </div>
-                          <div className="text-[11px] font-num tabular-nums text-[#52525B] dark:text-[#A1A1AA] bg-[#F4F5F8] dark:bg-white/[0.04] rounded-lg px-2.5 py-1.5 break-all">
-                            路径：{trace}
+                          <div className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] break-all">
+                            {formatInputPathTrace(r)}
                           </div>
                         </div>
                       );
@@ -686,67 +740,15 @@ export function DrillSession({
                   </div>
 
                   <ListPager
-                    page={mistakesPager.page}
-                    totalPages={mistakesPager.totalPages}
-                    onChange={mistakesPager.setPage}
+                    page={tracesPager.page}
+                    totalPages={tracesPager.totalPages}
+                    onChange={tracesPager.setPage}
                   />
-                </>
-              )}
-            </section>
-          )}
-
-          {summaryTab === 'traces' && (
-            <section className="numa-surface rounded-2xl p-4 space-y-2">
-              <div className="divide-y divide-[#EAEAEA] dark:divide-white/[0.06]">
-                {tracesPager.pageItems.map((r, rIdx) => {
-                  const globalIdx = tracesPager.page * 5 + rIdx + 1;
-                  return (
-                    <div key={r.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0 font-num tabular-nums">
-                          <span className="text-[#A1A1AA] text-[11px]">
-                            #{globalIdx}
-                          </span>
-                          <span className="font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
-                            {r.expression} = {r.correctAnswer}
-                          </span>
-                          <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded ${
-                              r.isCorrect
-                                ? r.selfCorrected
-                                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
-                                  : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
-                                : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
-                            }`}
-                          >
-                            {r.isCorrect
-                              ? r.selfCorrected
-                                ? '改对'
-                                : '一次对'
-                              : '错题'}
-                          </span>
-                        </div>
-                        <span className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] shrink-0">
-                          首键 {((r.firstKeyMs ?? r.durationMs) / 1000).toFixed(2)}s · 总{' '}
-                          {(r.durationMs / 1000).toFixed(2)}s
-                        </span>
-                      </div>
-                      <div className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] break-all">
-                        {formatInputPathTrace(r)}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <ListPager
-                page={tracesPager.page}
-                totalPages={tracesPager.totalPages}
-                onChange={tracesPager.setPage}
-              />
-            </section>
-          )}
-        </PagedViewport>
+                </section>
+              ),
+            },
+          ]}
+        />
 
         <footer className="shrink-0 relative z-10 px-5 pt-3 pb-safe border-t border-[#EAEAEA] dark:border-white/[0.07] bg-[#F8F9FB]/95 dark:bg-[#000000]/95 backdrop-blur-md space-y-2">
           <button
@@ -829,14 +831,8 @@ export function DrillSession({
         </div>
       </header>
 
-      {/* Center Question & Input Stage with Reactive Optical Halo */}
+      {/* Center Question & Input Stage */}
       <main className="flex-1 flex flex-col items-center justify-center px-6 min-h-0 relative">
-        <div
-          aria-hidden="true"
-          className="numa-drill-halo"
-          data-state={feedback}
-        />
-
         {currentQuestion && (
           <div
             key={currentQuestion.id}
@@ -865,14 +861,14 @@ export function DrillSession({
               {currentQuestion.expression}
             </div>
 
-            {/* Luminous Answer Display Box (Zero System Keyboard) */}
+            {/* Clean Answer Display Box (Zero System Keyboard) */}
             <div
-              className={`mt-7 w-full max-w-[260px] h-16 rounded-2xl border flex items-center justify-center px-4 transition-[background-color,border-color,color,box-shadow] duration-150 ${
+              className={`mt-7 w-full max-w-[260px] h-16 rounded-2xl border flex items-center justify-center px-4 transition-[background-color,border-color,color] duration-150 ${
                 feedback === 'correct'
-                  ? 'border-emerald-500 bg-emerald-50/90 dark:bg-emerald-950/45 text-emerald-700 dark:text-emerald-300 shadow-[0_0_24px_-4px_rgba(16,185,129,0.4)]'
+                  ? 'border-emerald-500 bg-emerald-50/90 dark:bg-emerald-950/45 text-emerald-700 dark:text-emerald-300'
                   : feedback === 'wrong'
-                    ? 'border-rose-500 bg-rose-50/90 dark:bg-rose-950/45 text-rose-700 dark:text-rose-300 shadow-[0_0_24px_-4px_rgba(244,63,94,0.38)] numa-shake'
-                    : 'border-[#E4E4E7] dark:border-white/[0.1] bg-white dark:bg-[#0E0E12] text-[#09090B] dark:text-[#FAFAFA] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_8px_20px_-14px_rgba(37,99,235,0.22)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_26px_-14px_rgba(59,130,246,0.28)]'
+                    ? 'border-rose-500 bg-rose-50/90 dark:bg-rose-950/45 text-rose-700 dark:text-rose-300 numa-shake'
+                    : 'border-[#E4E4E7] dark:border-white/[0.1] bg-white dark:bg-[#0E0E12] text-[#09090B] dark:text-[#FAFAFA] shadow-xs'
               }`}
               role="status"
               aria-live="polite"

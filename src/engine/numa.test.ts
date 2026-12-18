@@ -34,6 +34,7 @@ import {
   parseOpenAIModelsResponse,
   PROVIDER_PRESETS,
   resolveEffectiveThinkingMode,
+  resolveTaskThinkingMode,
   setActiveNetworkProxy,
   stripThinkingTags,
 } from './aiService';
@@ -41,18 +42,23 @@ import {
   buildReviewQuestions,
   classifyErrorPattern,
   computeDailyTrends,
+  computeDiagnosticBaseline,
   computeDiagnosisEligibility,
   computeMultiSessionReview,
   computePlacementRecommendation,
+  computeRecommendedFocusTags,
   computeTagStats,
   computeTodayProgress,
   extractReviewQueue,
   formatInputPathTrace,
+  getWinsorizedDurationMs,
+  TAG_EXPECTED_MS,
 } from './analytics';
 import {
   buildSampleDemoData,
   createBackupPayload,
   createInitialState,
+  DEFAULT_PLAN,
   loadActiveDrillDraft,
   loadNumaState,
   parseBackupPayload,
@@ -412,7 +418,10 @@ test('buildOpenAIThinkingParams maps DeepSeek low/high/max, Qwen, GLM, Kimi, Dou
     PROVIDER_PRESETS.find((p) => p.id === 'deepseek')?.defaultModel,
     'deepseek-flash'
   );
-  assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-flash', 'auto'), {});
+  assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-flash', 'auto'), {
+    thinking: { type: 'enabled' },
+    reasoning_effort: 'low',
+  });
   assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-flash', 'off'), {
     thinking: { type: 'disabled' },
   });
@@ -426,7 +435,7 @@ test('buildOpenAIThinkingParams maps DeepSeek low/high/max, Qwen, GLM, Kimi, Dou
   });
   assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-v4-pro', 'max'), {
     thinking: { type: 'enabled' },
-    reasoning_effort: 'max',
+    reasoning_effort: 'high',
   });
 
   assert.deepEqual(buildOpenAIThinkingParams('qwen', 'qwen-plus', 'off'), {
@@ -474,10 +483,30 @@ test('getThinkingOptionsForModel and resolveEffectiveThinkingMode adapt tiers dy
   const dsOpts = getThinkingOptionsForModel('deepseek', 'deepseek-flash').map(
     (o) => o.value
   );
-  assert.deepEqual(dsOpts, ['auto', 'off', 'low', 'high', 'max']);
+  assert.deepEqual(dsOpts, ['auto', 'off', 'low', 'high']);
   assert.equal(
     resolveEffectiveThinkingMode('deepseek', 'deepseek-flash', 'medium'),
     'high'
+  );
+  assert.equal(
+    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'test'),
+    'off'
+  );
+  assert.equal(
+    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'quick'),
+    'off'
+  );
+  assert.equal(
+    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'chat'),
+    'off'
+  );
+  assert.equal(
+    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'high', '', 'lesson'),
+    'low'
+  );
+  assert.equal(
+    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'diagnosis'),
+    'low'
   );
 
   const g25FlashOpts = getThinkingOptionsForModel(
@@ -971,6 +1000,177 @@ test('TECHNIQUE_LIBRARY covers all 23 tags and AI lesson/habit/proxy/backup roun
   assert.equal(restored.lessons?.length, 1);
   assert.equal(restored.lessons?.[0].chat?.length, 1);
 });
+
+test('extractJsonFromModelOutput and parseAndValidateTechniqueLesson handle thinking tags, raw newlines, LaTeX escapes, trailing commas, and aliases', () => {
+  // 1. Closed thinking tag + prose with braces + raw newline + trailing comma + LaTeX \times/\div
+  const messyOutput = [
+    '<think>Let me note {internal scratch} before answering.</think>',
+    '思路说明如下 {非JSON注释}：',
+    '```json',
+    '{',
+    '  "lesson": {',
+    '    "title": "凑整乘法技巧",',
+    '    "coreMethod": "先算 25 \\times 4 = 100\n再计算余数",',
+    '    "whyItHappens": "直觉硬算\t容易丢位",',
+    '    "walkthrough": [',
+    '      { "question": "25 \\times 36", "steps": ["拆成 25\\times4\\times9", "100\\times9"], "solution": 900, },',
+    '    ],',
+    '    "microDrills": [',
+    '      { "expr": "72 \\div 8", "steps": ["口诀八九七十二"], "result": "9", },',
+    '    ],',
+    '  },',
+    '}',
+    '```',
+  ].join('\n');
+
+  const extracted = extractJsonFromModelOutput(messyOutput) as Record<string, unknown>;
+  assert.ok(extracted && typeof extracted === 'object');
+  const lesson = parseAndValidateTechniqueLesson(
+    messyOutput,
+    'mul_2x1',
+    'DeepSeek',
+    'deepseek-flash'
+  );
+  assert.equal(lesson.title, '凑整乘法技巧');
+  assert.ok(lesson.core_method.includes('25 × 4 = 100'));
+  assert.ok(lesson.walkthrough[0].expression.includes('25 × 36'));
+  assert.equal(lesson.walkthrough[0].answer, '900');
+  assert.equal(lesson.micro_drills[0].answer, '9');
+
+  // 2. Unclosed <think> before JSON object + stringified JSON
+  const unclosedThink = `<think>分析错因中...\n{"core_method":"先凑十再加","walkthrough":[]}`;
+  const unclosedParsed = extractJsonFromModelOutput(unclosedThink) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(unclosedParsed.core_method, '先凑十再加');
+
+  const doubleEncoded = JSON.stringify(
+    JSON.stringify({ core_method: '破十法分步减', walkthrough: [] })
+  );
+  const unwrapped = extractJsonFromModelOutput(doubleEncoded) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(unwrapped.core_method, '破十法分步减');
+});
+
+test('upgraded analytics and diagnosis algorithms calibrate latency, detect prerequisite bottlenecks, and rank recommendations', () => {
+  assert.equal(ALL_TAG_IDS.length, Object.keys(TAG_EXPECTED_MS).length);
+  assert.ok(getWinsorizedDurationMs(120000, 'add_20_carry') < 120000);
+  assert.equal(classifyErrorPattern('48', '56', '7 × 8'), 'ones_digit_slip');
+
+  const now = 1_750_000_000_000;
+  const makeRec = (
+    sessionId: string,
+    id: string,
+    tag: (typeof ALL_TAG_IDS)[number],
+    expression: string,
+    correctAnswer: string,
+    isCorrect: boolean,
+    durationMs: number,
+    timestamp: number
+  ) => ({
+    id,
+    sessionId,
+    questionId: `q_${id}`,
+    expression,
+    level: TAG_CATALOG[tag].level,
+    primaryTag: tag,
+    tags: [tag],
+    correctAnswer,
+    userInput: isCorrect ? correctAnswer : '99',
+    isCorrect,
+    durationMs,
+    timestamp,
+    errorPattern: isCorrect ? undefined : classifyErrorPattern('99', correctAnswer, expression),
+  });
+
+  // L2 prerequisite weak (sub_100_borrow) while L4 div_multi already attempted
+  const sessions = [
+    {
+      id: 's_prev',
+      mode: 'level' as const,
+      stageName: 'L2 + L4 综合',
+      startedAt: now - 3 * 86_400_000,
+      finishedAt: now - 3 * 86_400_000 + 60_000,
+      totalQuestions: 4,
+      correctCount: 2,
+      accuracy: 0.5,
+      avgMs: 4200,
+      records: [
+        makeRec('s_prev', 'r1', 'sub_100_borrow', '73 - 28', '45', false, 5200, now - 3 * 86_400_000),
+        makeRec('s_prev', 'r2', 'sub_100_borrow', '64 - 19', '45', false, 4800, now - 3 * 86_400_000 + 1000),
+        makeRec('s_prev', 'r3', 'div_multi', '168 ÷ 7', '24', false, 7200, now - 3 * 86_400_000 + 2000),
+        makeRec('s_prev', 'r4', 'div_multi', '144 ÷ 6', '24', true, 6400, now - 3 * 86_400_000 + 3000),
+      ],
+    },
+    {
+      id: 's_now',
+      mode: 'plan' as const,
+      stageName: '进阶练习',
+      startedAt: now - 30_000,
+      finishedAt: now,
+      totalQuestions: 4,
+      correctCount: 2,
+      accuracy: 0.5,
+      avgMs: 4000,
+      records: [
+        makeRec('s_now', 'r5', 'sub_100_borrow', '81 - 37', '44', false, 4600, now - 20_000),
+        makeRec('s_now', 'r6', 'div_multi', '156 ÷ 6', '26', false, 6800, now - 15_000),
+        makeRec('s_now', 'r7', 'add_100_carry', '47 + 38', '85', true, 2200, now - 10_000),
+        makeRec('s_now', 'r8', 'add_100_carry', '29 + 54', '83', true, 2200, now - 5_000),
+      ],
+    },
+  ];
+
+  const baseline = computeDiagnosticBaseline(sessions, DEFAULT_PLAN);
+  assert.ok(baseline.prerequisiteBottlenecks.some((b) => b.prereqTag === 'sub_100_borrow'));
+  assert.equal(typeof baseline.normalizedSpeedTrend.normalizedSpeedDeltaPct, 'number');
+  assert.ok(baseline.candidateFocusTags.length > 0);
+  assert.equal(baseline.candidateFocusTags[0].tag, 'sub_100_borrow');
+
+  // Algorithm fallback recommendation works when no diagnosis or coach override exists
+  const algoRecs = computeRecommendedFocusTags(sessions, DEFAULT_PLAN, null, null);
+  assert.equal(algoRecs.source, 'algorithm');
+  assert.equal(algoRecs.items[0].tag, 'sub_100_borrow');
+
+  // parseAndValidateDiagnosis parses recommended_focus_tags and clamps target_avg_ms via expectedMs calibration
+  const diag = parseAndValidateDiagnosis(
+    JSON.stringify({
+      diagnosis_summary: '两位数退位减法借位较慢，建议先固底。',
+      tips: ['先减整十再减个位余数'],
+      recommended_focus_tags: [
+        { tag: 'sub_100_borrow', priority: 'high', reason: '前置退位正确率偏低' },
+        { tag: 'mul_2x1', priority: 'consolidate', reason: '巩固两位乘一位' },
+      ],
+      next_stage: {
+        stage_name: 'L1-L3 基础强化',
+        daily_questions: 25,
+        target_accuracy: 0.92,
+        target_avg_ms: 15000,
+        weights: [{ tag: 'sub_100_borrow', weight: 1 }],
+      },
+    }),
+    'DeepSeek',
+    'deepseek-flash',
+    { calibration: { tagExpectedMs: TAG_EXPECTED_MS } }
+  );
+  assert.equal(diag.recommended_focus_tags?.[0]?.tag, 'sub_100_borrow');
+  assert.ok(diag.next_stage.target_avg_ms < 15000);
+
+  // Precedence: ai_coach > ai_diagnosis > algorithm
+  const diagRecs = computeRecommendedFocusTags(sessions, DEFAULT_PLAN, diag, null);
+  assert.equal(diagRecs.source, 'ai_diagnosis');
+  const coachRecs = computeRecommendedFocusTags(sessions, DEFAULT_PLAN, diag, {
+    updatedAt: now,
+    summary: 'AI 实时建议主攻小数乘法',
+    items: [{ tag: 'dec_mul_int', priority: 'high', reason: '专项提速', source: 'ai_coach' }],
+  });
+  assert.equal(coachRecs.source, 'ai_coach');
+  assert.equal(coachRecs.items[0].tag, 'dec_mul_int');
+});
+
 
 
 

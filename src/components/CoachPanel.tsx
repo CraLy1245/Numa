@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowRight,
   BookOpen,
+  Check,
   ChevronDown,
   GraduationCap,
   Loader2,
   MessageSquare,
   Play,
+  RefreshCw,
   Send,
   Settings2,
   Sparkles,
@@ -15,10 +17,13 @@ import {
 import type {
   AIConfig,
   AITechniqueLesson,
+  CoachTagRecommendation,
+  LevelId,
   SessionRecord,
   TagId,
 } from '../types/numa';
 import {
+  TAG_EXPECTED_MS,
   computeTagStats,
   flattenAttempts,
 } from '../engine/analytics';
@@ -26,11 +31,15 @@ import { getTechniqueGuide } from '../engine/techniques';
 import { getProviderMeta } from '../engine/aiService';
 import { LEVEL_CATALOG, TAG_CATALOG } from '../engine/tagCatalog';
 import { SegmentedPager } from './SegmentedPager';
-import { useSpotlight } from './useSpotlight';
 
 interface CoachPanelProps {
   selectedTag: TagId;
   onSelectTag: (tag: TagId) => void;
+  recommendations: CoachTagRecommendation[];
+  recommendationSource: 'ai_coach' | 'ai_diagnosis' | 'algorithm';
+  recommendationSummary?: string;
+  recommending: boolean;
+  onRefreshRecommendations: () => void;
   sessions: SessionRecord[];
   lessons: AITechniqueLesson[];
   aiConfig: AIConfig;
@@ -44,11 +53,42 @@ interface CoachPanelProps {
 }
 
 type CoachSubTab = 'guide' | 'lesson' | 'chat';
-const COACH_SUB_ORDER: CoachSubTab[] = ['guide', 'lesson', 'chat'];
+
+const PRIORITY_BADGE: Record<
+  CoachTagRecommendation['priority'],
+  { label: string; className: string }
+> = {
+  high: {
+    label: '首要攻克',
+    className:
+      'bg-rose-500/12 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300 border-rose-500/25',
+  },
+  medium: {
+    label: '重点提速',
+    className:
+      'bg-amber-500/12 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300 border-amber-500/25',
+  },
+  consolidate: {
+    label: '巩固进阶',
+    className:
+      'bg-[#2563EB]/10 text-[#2563EB] dark:bg-[#3B82F6]/20 dark:text-[#93C5FD] border-[#2563EB]/25',
+  },
+};
+
+const SOURCE_LABEL: Record<'ai_coach' | 'ai_diagnosis' | 'algorithm', string> = {
+  ai_coach: 'AI 实时推荐',
+  ai_diagnosis: 'AI 诊断推荐',
+  algorithm: '智能基线推荐',
+};
 
 export function CoachPanel({
   selectedTag,
   onSelectTag,
+  recommendations,
+  recommendationSource,
+  recommendationSummary,
+  recommending,
+  onRefreshRecommendations,
   sessions,
   lessons,
   aiConfig,
@@ -61,13 +101,16 @@ export function CoachPanel({
   onOpenSettings,
 }: CoachPanelProps) {
   const [coachSubTab, setCoachSubTab] = useState<CoachSubTab>('guide');
-  const prevSubRef = useRef<CoachSubTab>('guide');
   const [lessonInnerTab, setLessonInnerTab] = useState<'method' | 'drills'>('method');
   const [customQuestion, setCustomQuestion] = useState('');
   const [followUpInput, setFollowUpInput] = useState('');
   const [revealedDrills, setRevealedDrills] = useState<Record<number, boolean>>({});
   const [manualLessonId, setManualLessonId] = useState<string | null>(null);
-  const guideSpot = useSpotlight();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerLevel, setPickerLevel] = useState<LevelId>(
+    () => TAG_CATALOG[selectedTag].level
+  );
+  const [lessonsExpanded, setLessonsExpanded] = useState(false);
 
   const activePreset = getProviderMeta(aiConfig.activeProvider);
   const activeCfg = aiConfig.providers[aiConfig.activeProvider];
@@ -77,10 +120,33 @@ export function CoachPanel({
     () => computeTagStats(flattenAttempts(sessions)),
     [sessions]
   );
-  const weakestChips = useMemo(() => tagStats.slice(0, 4), [tagStats]);
+
+  const tagStatMap = useMemo(() => {
+    const map = new Map<TagId, (typeof tagStats)[number]>();
+    for (const stat of tagStats) {
+      map.set(stat.tag, stat);
+    }
+    return map;
+  }, [tagStats]);
+
+  const recMap = useMemo(() => {
+    const map = new Map<TagId, CoachTagRecommendation>();
+    for (const rec of recommendations) {
+      map.set(rec.tag, rec);
+    }
+    return map;
+  }, [recommendations]);
 
   const staticGuide = getTechniqueGuide(selectedTag);
   const selectedTagInfo = TAG_CATALOG[selectedTag];
+  const activeLevelInfo = useMemo(
+    () => LEVEL_CATALOG.find((lvl) => lvl.id === pickerLevel) ?? LEVEL_CATALOG[0],
+    [pickerLevel]
+  );
+
+  useEffect(() => {
+    setPickerLevel(TAG_CATALOG[selectedTag].level);
+  }, [selectedTag]);
 
   const matchingLessons = useMemo(
     () => lessons.filter((l) => l.tag === selectedTag),
@@ -101,17 +167,6 @@ export function CoachPanel({
     setLessonInnerTab('method');
   }, [activeLesson?.id]);
 
-  const subAnimClass = (() => {
-    const cur = COACH_SUB_ORDER.indexOf(coachSubTab);
-    const prev = COACH_SUB_ORDER.indexOf(prevSubRef.current);
-    if (cur === prev) return 'numa-view-in';
-    return cur > prev ? 'numa-page-forward' : 'numa-page-backward';
-  })();
-
-  useEffect(() => {
-    prevSubRef.current = coachSubTab;
-  }, [coachSubTab]);
-
   const handleSelectTag = (nextTag: TagId) => {
     setManualLessonId(null);
     onSelectTag(nextTag);
@@ -127,13 +182,14 @@ export function CoachPanel({
   };
 
   const chatCount = activeLesson?.chat?.length ?? 0;
+  const visibleLessons = lessonsExpanded ? lessons : lessons.slice(0, 3);
 
   return (
     <div className="space-y-3">
-      {/* Compact Topic Picker */}
+      {/* AI Recommended & Theme-Matched Topic Picker */}
       <section className="numa-surface rounded-2xl p-3.5 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
               选择攻克题型
             </h2>
@@ -141,75 +197,244 @@ export function CoachPanel({
               {selectedTagInfo.level}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => onStartTagDrill(selectedTag, 10)}
-            className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-[#2563EB]/10 dark:bg-[#3B82F6]/15 text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA] shrink-0 numa-press"
-          >
-            <Play className="w-2.5 h-2.5 fill-current" />
-            <span>练 10 题</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={recommending}
+              onClick={onRefreshRecommendations}
+              className="inline-flex items-center gap-1 px-2 h-7 rounded-lg bg-[#F4F4F5] dark:bg-white/[0.06] hover:bg-[#EAEAEA] dark:hover:bg-white/[0.1] text-[11px] font-medium text-[#3F3F46] dark:text-[#D4D4D8] disabled:opacity-50 numa-press"
+              title="让 AI 模型基于近期做题速度与错题分布实时刷新推荐"
+            >
+              <RefreshCw
+                className={`w-3 h-3 ${recommending ? 'animate-spin text-[#2563EB] dark:text-[#60A5FA]' : ''}`}
+              />
+              <span>{recommending ? '分析中' : 'AI 推荐'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onStartTagDrill(selectedTag, 10)}
+              className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-[#2563EB]/10 dark:bg-[#3B82F6]/15 text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA] shrink-0 numa-press"
+            >
+              <Play className="w-2.5 h-2.5 fill-current" />
+              <span>练 10 题</span>
+            </button>
+          </div>
         </div>
 
-        {weakestChips.length > 0 && (
-          <div
-            className="flex gap-1.5 overflow-x-auto numa-scroll pb-0.5"
-            data-no-swipe="true"
-          >
-            {weakestChips.map((item) => {
-              const active = item.tag === selectedTag;
-              const accPct = Math.round(item.accuracy * 100);
+        {/* AI / Baseline Recommendation Meta & Cards */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1 font-medium text-[#2563EB] dark:text-[#60A5FA] shrink-0">
+              <Sparkles className="w-3 h-3" />
+              <span>{SOURCE_LABEL[recommendationSource]}</span>
+            </span>
+            {recommendationSummary && (
+              <span className="text-[#71717A] dark:text-[#A1A1AA] truncate">
+                {recommendationSummary}
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            {recommendations.slice(0, 3).map((rec) => {
+              const active = rec.tag === selectedTag;
+              const badge = PRIORITY_BADGE[rec.priority];
+              const tagMeta = TAG_CATALOG[rec.tag];
+              const stat = tagStatMap.get(rec.tag);
+              const accPct = stat ? Math.round(stat.accuracy * 100) : null;
+              const avgSec = stat ? (stat.avgMs / 1000).toFixed(1) : null;
+              const expectedSec = (TAG_EXPECTED_MS[rec.tag] / 1000).toFixed(1);
+
               return (
                 <button
-                  key={item.tag}
+                  key={rec.tag}
                   type="button"
-                  onClick={() => handleSelectTag(item.tag)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg text-[11px] font-medium border shrink-0 transition-colors numa-press ${
+                  onClick={() => handleSelectTag(rec.tag)}
+                  aria-pressed={active}
+                  className={`w-full rounded-xl px-3 py-2.5 border text-left transition-colors numa-press ${
                     active
-                      ? 'bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] border-transparent'
-                      : 'bg-[#FAFAFA] dark:bg-white/[0.03] text-[#52525B] dark:text-[#A1A1AA] border-[#EAEAEA] dark:border-white/[0.08]'
+                      ? 'border-[#2563EB] bg-[#EFF6FF] dark:border-[#60A5FA]/55 dark:bg-[#1E3A8A]/25'
+                      : 'border-[#EAEAEA] dark:border-white/[0.08] bg-[#FAFAFA] dark:bg-white/[0.025] hover:bg-[#F4F4F5] dark:hover:bg-white/[0.05]'
                   }`}
                 >
-                  <span>{TAG_CATALOG[item.tag]?.shortLabel ?? item.label}</span>
-                  <span
-                    className={`font-num tabular-nums text-[10px] ${
-                      active
-                        ? 'opacity-80'
-                        : accPct < 75
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-[#71717A] dark:text-[#A1A1AA]'
-                    }`}
-                  >
-                    {accPct}%
-                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`text-[10px] font-medium px-1.5 py-0.5 rounded border shrink-0 ${badge.className}`}
+                      >
+                        {badge.label}
+                      </span>
+                      <span className="text-[10px] font-num px-1.5 py-0.5 rounded bg-black/[0.04] dark:bg-white/[0.06] text-[#52525B] dark:text-[#A1A1AA] shrink-0">
+                        {tagMeta.level}
+                      </span>
+                      <span className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
+                        {tagMeta.label}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {accPct !== null && avgSec !== null ? (
+                        <span className="text-[10px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
+                          {accPct}% · {avgSec}s/{expectedSec}s
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-num text-[#71717A] dark:text-[#A1A1AA]">
+                          {tagMeta.example}
+                        </span>
+                      )}
+                      {active && (
+                        <Check className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                      )}
+                    </div>
+                  </div>
+                  <p className="mt-1 text-[11px] leading-snug text-[#52525B] dark:text-[#A1A1AA] break-words">
+                    {rec.reason}
+                  </p>
                 </button>
               );
             })}
           </div>
-        )}
-
-        <div className="relative">
-          <label htmlFor="numa-coach-tag-select" className="sr-only">
-            全部 23 项心算题型
-          </label>
-          <select
-            id="numa-coach-tag-select"
-            value={selectedTag}
-            onChange={(e) => handleSelectTag(e.target.value as TagId)}
-            className="w-full h-10 pl-3 pr-8 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#FAFAFA] dark:bg-[#131317] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] appearance-none focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            {LEVEL_CATALOG.map((lvl) => (
-              <optgroup key={lvl.id} label={`${lvl.id} · ${lvl.title}`}>
-                {lvl.tags.map((tId) => (
-                  <option key={tId} value={tId}>
-                    {TAG_CATALOG[tId].label}（例：{TAG_CATALOG[tId].example}）
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-          <ChevronDown className="w-4 h-4 text-[#71717A] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         </div>
+
+        {/* Theme-Matched Collapsible All-23-Tags Selector */}
+        <div className="pt-0.5">
+          <button
+            type="button"
+            aria-expanded={pickerOpen}
+            aria-controls="numa-coach-tag-picker"
+            onClick={() => setPickerOpen((prev) => !prev)}
+            className="w-full min-h-10 px-3 py-2 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#FAFAFA] dark:bg-[#131317] hover:bg-[#F4F4F5] dark:hover:bg-[#1A1A20] flex items-center justify-between gap-2 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-[#2563EB]/40"
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-medium text-[#71717A] dark:text-[#A1A1AA] shrink-0">
+                  全部题型
+                </span>
+                <span className="text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                  {selectedTagInfo.level} · {selectedTagInfo.label}
+                </span>
+              </div>
+              <div className="text-[10px] font-num text-[#71717A] dark:text-[#A1A1AA] truncate">
+                例：{selectedTagInfo.example}
+              </div>
+            </div>
+            <ChevronDown
+              className={`w-4 h-4 text-[#71717A] dark:text-[#A1A1AA] shrink-0 transition-transform duration-200 ${
+                pickerOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          <div
+            id="numa-coach-tag-picker"
+            className="numa-collapse"
+            data-open={pickerOpen}
+          >
+            <div className="numa-collapse-inner">
+              <div className="mt-2 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#FAFAFA] dark:bg-[#111115] p-2.5 space-y-2">
+                <div className="grid grid-cols-6 gap-1">
+                  {LEVEL_CATALOG.map((lvl) => {
+                    const isLvlActive = lvl.id === pickerLevel;
+                    const hasSelectedInside = lvl.tags.includes(selectedTag);
+                    return (
+                      <button
+                        key={lvl.id}
+                        type="button"
+                        onClick={() => setPickerLevel(lvl.id)}
+                        className={`h-7 rounded-lg text-[11px] font-num font-semibold flex items-center justify-center gap-1 transition-colors ${
+                          isLvlActive
+                            ? 'bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B]'
+                            : 'bg-white dark:bg-white/[0.04] text-[#52525B] dark:text-[#A1A1AA] border border-[#EAEAEA] dark:border-white/[0.06]'
+                        }`}
+                      >
+                        <span>{lvl.id}</span>
+                        {hasSelectedInside && !isLvlActive && (
+                          <span className="w-1 h-1 rounded-full bg-[#2563EB] dark:bg-[#60A5FA]" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA] px-0.5">
+                  {activeLevelInfo.id} · {activeLevelInfo.title}
+                </div>
+
+                <div className="space-y-1">
+                  {activeLevelInfo.tags.map((tId) => {
+                    const info = TAG_CATALOG[tId];
+                    const stat = tagStatMap.get(tId);
+                    const rec = recMap.get(tId);
+                    const selected = tId === selectedTag;
+                    return (
+                      <button
+                        key={tId}
+                        type="button"
+                        onClick={() => {
+                          handleSelectTag(tId);
+                          setPickerOpen(false);
+                        }}
+                        className={`w-full rounded-lg px-2.5 py-2 border text-left transition-colors ${
+                          selected
+                            ? 'border-[#2563EB] bg-[#EFF6FF] dark:border-[#60A5FA]/50 dark:bg-[#1E3A8A]/25'
+                            : 'border-transparent bg-white dark:bg-white/[0.03] hover:bg-[#F4F4F5] dark:hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                              {info.label}
+                            </span>
+                            {rec && (
+                              <span
+                                className={`text-[9px] font-medium px-1.5 py-[1px] rounded border shrink-0 ${
+                                  PRIORITY_BADGE[rec.priority].className
+                                }`}
+                              >
+                                AI 推荐
+                              </span>
+                            )}
+                          </div>
+                          {selected && (
+                            <Check className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2 text-[10px] font-num text-[#71717A] dark:text-[#A1A1AA]">
+                          <span className="truncate">例：{info.example}</span>
+                          <span className="shrink-0 tabular-nums">
+                            {stat
+                              ? `${Math.round(stat.accuracy * 100)}% · ${(stat.avgMs / 1000).toFixed(1)}s`
+                              : '未练习'}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {error && coachSubTab === 'guide' && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 p-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-start justify-between gap-2 numa-pop-in"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="leading-relaxed break-words">{error}</span>
+            </div>
+            {!hasApiKey && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="px-2 h-6 rounded-md bg-rose-600 text-white text-[11px] font-medium shrink-0 numa-press"
+              >
+                去配置
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Inner Segmented Switcher */}
@@ -236,12 +461,9 @@ export function CoachPanel({
       />
 
       {/* Sub-page Body */}
-      <div key={coachSubTab} className={subAnimClass}>
+      <div key={coachSubTab} className="numa-view-in">
         {coachSubTab === 'guide' && (
-          <section
-            {...guideSpot}
-            className="numa-surface-hero numa-spotlight rounded-2xl p-4 space-y-3"
-          >
+          <section className="numa-surface-hero rounded-2xl p-4 space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
@@ -378,14 +600,20 @@ export function CoachPanel({
 
             {lessons.length > 0 && (
               <div className="pt-2 border-t border-[#EAEAEA] dark:border-white/[0.06] space-y-2">
-                <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                  已保存的 AI 精讲笔记 ({lessons.length})
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+                  <span>已保存的 AI 精讲笔记 ({lessons.length})</span>
+                  {lessons.length > 3 && (
+                    <button
+                      type="button"
+                      onClick={() => setLessonsExpanded((prev) => !prev)}
+                      className="text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA]"
+                    >
+                      {lessonsExpanded ? '收起' : `展开全部 (${lessons.length})`}
+                    </button>
+                  )}
                 </div>
-                <div
-                  className="flex gap-1.5 overflow-x-auto numa-scroll pb-1"
-                  data-no-swipe="true"
-                >
-                  {lessons.map((lesson) => {
+                <div className="flex flex-wrap gap-1.5">
+                  {visibleLessons.map((lesson) => {
                     const selected = activeLesson?.id === lesson.id;
                     return (
                       <button
@@ -397,7 +625,7 @@ export function CoachPanel({
                             onSelectTag(lesson.tag);
                           }
                         }}
-                        className={`px-2.5 h-7 rounded-lg text-[11px] font-medium shrink-0 border transition-colors ${
+                        className={`px-2.5 h-7 max-w-full truncate rounded-lg text-[11px] font-medium border transition-colors ${
                           selected
                             ? 'bg-[#2563EB] text-white border-transparent'
                             : 'bg-[#FAFAFA] dark:bg-white/[0.03] text-[#52525B] dark:text-[#A1A1AA] border-[#EAEAEA] dark:border-white/[0.08]'
@@ -583,27 +811,35 @@ export function CoachPanel({
                 </div>
 
                 {lessons.length > 1 && (
-                  <div
-                    className="flex gap-1.5 overflow-x-auto numa-scroll pb-0.5"
-                    data-no-swipe="true"
-                  >
-                    {lessons.map((lesson) => {
-                      const selected = activeLesson.id === lesson.id;
-                      return (
-                        <button
-                          key={lesson.id}
-                          type="button"
-                          onClick={() => setManualLessonId(lesson.id)}
-                          className={`px-2.5 h-7 rounded-lg text-[11px] font-medium shrink-0 border transition-colors ${
-                            selected
-                              ? 'bg-[#2563EB] text-white border-transparent'
-                              : 'bg-[#FAFAFA] dark:bg-white/[0.03] text-[#52525B] dark:text-[#A1A1AA] border-[#EAEAEA] dark:border-white/[0.08]'
-                          }`}
-                        >
-                          {lesson.title}
-                        </button>
-                      );
-                    })}
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {visibleLessons.map((lesson) => {
+                        const selected = activeLesson.id === lesson.id;
+                        return (
+                          <button
+                            key={lesson.id}
+                            type="button"
+                            onClick={() => setManualLessonId(lesson.id)}
+                            className={`px-2.5 h-7 max-w-full truncate rounded-lg text-[11px] font-medium border transition-colors ${
+                              selected
+                                ? 'bg-[#2563EB] text-white border-transparent'
+                                : 'bg-[#FAFAFA] dark:bg-white/[0.03] text-[#52525B] dark:text-[#A1A1AA] border-[#EAEAEA] dark:border-white/[0.08]'
+                            }`}
+                          >
+                            {lesson.title}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {lessons.length > 3 && (
+                      <button
+                        type="button"
+                        onClick={() => setLessonsExpanded((prev) => !prev)}
+                        className="text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA]"
+                      >
+                        {lessonsExpanded ? '收起笔记列表' : `展开全部 (${lessons.length})`}
+                      </button>
+                    )}
                   </div>
                 )}
 

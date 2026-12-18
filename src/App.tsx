@@ -37,6 +37,7 @@ import {
   buildReviewQuestions,
   computeDiagnosisEligibility,
   computePlacementRecommendation,
+  computeRecommendedFocusTags,
   computeTagStats,
   computeTodayProgress,
   extractReviewQueue,
@@ -45,6 +46,7 @@ import {
 import {
   getProviderMeta,
   requestAICoachReply,
+  requestAICoachRecommendations,
   requestAIDiagnosis,
   requestAITechniqueLesson,
   setActiveNetworkProxy,
@@ -59,23 +61,31 @@ import { PlanView } from './components/PlanView';
 import { StatsView } from './components/StatsView';
 import { SettingsView } from './components/SettingsView';
 
-const TAB_ORDER: TabId[] = ['train', 'plan', 'stats', 'settings'];
-
 export default function App() {
   const [state, setState] = useState<NumaState>(() => loadNumaState());
   const hadLocalAtBootRef = useRef(hasLocalStorageState());
   const [storageReady, setStorageReady] = useState(() => hadLocalAtBootRef.current);
   const [activeTab, setActiveTab] = useState<TabId>('train');
-  const prevTabRef = useRef<TabId>('train');
+  const [visitedTabs, setVisitedTabs] = useState<TabId[]>(['train']);
   const [planSubTab, setPlanSubTab] = useState<PlanSubTab>('stage');
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('general');
-  const [coachSelectedTag, setCoachSelectedTag] =
-    useState<TagId>('sub_100_borrow');
+  const [coachSelectedTag, setCoachSelectedTag] = useState<TagId>(() => {
+    const initialRecs = computeRecommendedFocusTags(
+      state.sessions,
+      state.currentPlan,
+      state.diagnoses[0] ?? null,
+      state.coachRecommendations
+    );
+    return initialRecs.items[0]?.tag ?? 'sub_100_borrow';
+  });
   const [coachLoading, setCoachLoading] = useState(false);
   const [coachReplying, setCoachReplying] = useState(false);
+  const [coachRecLoading, setCoachRecLoading] = useState(false);
   const [coachError, setCoachError] = useState<string | null>(null);
   const coachInFlightRef = useRef(false);
   const coachReplyInFlightRef = useRef(false);
+  const coachRecInFlightRef = useRef(false);
+  const hasManualCoachTagRef = useRef(false);
 
   const [activeDrill, setActiveDrill] = useState<ActiveDrillConfig | null>(() => {
     if (
@@ -166,18 +176,36 @@ export default function App() {
     }
   }, [state, storageReady]);
 
-  const activeTabIndex = TAB_ORDER.indexOf(activeTab);
-  const prevTabIndex = TAB_ORDER.indexOf(prevTabRef.current);
-  const tabAnimClass =
-    activeTabIndex === prevTabIndex
-      ? 'numa-view-in'
-      : activeTabIndex > prevTabIndex
-        ? 'numa-page-forward'
-        : 'numa-page-backward';
+  useEffect(() => {
+    setVisitedTabs((prev) =>
+      prev.includes(activeTab) ? prev : [...prev, activeTab]
+    );
+  }, [activeTab]);
+
+  const coachRecInfo = useMemo(
+    () =>
+      computeRecommendedFocusTags(
+        state.sessions,
+        state.currentPlan,
+        state.diagnoses[0] ?? null,
+        state.coachRecommendations
+      ),
+    [
+      state.sessions,
+      state.currentPlan,
+      state.diagnoses,
+      state.coachRecommendations,
+    ]
+  );
 
   useEffect(() => {
-    prevTabRef.current = activeTab;
-  }, [activeTab]);
+    if (!hasManualCoachTagRef.current) {
+      const topTag = coachRecInfo.items[0]?.tag;
+      if (topTag) {
+        setCoachSelectedTag(topTag);
+      }
+    }
+  }, [coachRecInfo]);
 
   const todayProgress = useMemo(
     () => computeTodayProgress(state.sessions, state.currentPlan),
@@ -468,6 +496,7 @@ export default function App() {
           ...prev,
           currentPlan: result.next_stage,
           diagnoses: nextDiagnoses,
+          coachRecommendations: undefined,
           aiConfig: {
             ...prev.aiConfig,
             providers: {
@@ -486,6 +515,7 @@ export default function App() {
           },
         };
       });
+      hasManualCoachTagRef.current = false;
 
       const modelLabel = result.resolvedModel ?? result.model;
       const latencyLabel =
@@ -513,13 +543,71 @@ export default function App() {
     []
   );
 
+  const handleSelectCoachTag = useCallback((tag: TagId) => {
+    hasManualCoachTagRef.current = true;
+    setCoachSelectedTag(tag);
+  }, []);
+
   const handleOpenCoachForTag = useCallback((tag: TagId) => {
     saveActiveDrillDraft(null);
     setActiveDrill(null);
+    hasManualCoachTagRef.current = true;
     setCoachSelectedTag(tag);
     setCoachError(null);
     setPlanSubTab('coach');
     setActiveTab('plan');
+  }, []);
+
+  const handleRefreshCoachRecommendations = useCallback(async () => {
+    if (coachRecInFlightRef.current) return;
+    coachRecInFlightRef.current = true;
+    setCoachRecLoading(true);
+    setCoachError(null);
+    const snap = stateRef.current;
+    const activeProviderAtStart = snap.aiConfig.activeProvider;
+    try {
+      const recState = await requestAICoachRecommendations(
+        snap.aiConfig,
+        snap.sessions,
+        snap.currentPlan,
+        snap.diagnoses[0] ?? null
+      );
+      hasManualCoachTagRef.current = false;
+      setState((prev) => {
+        const prevCfg = prev.aiConfig.providers[activeProviderAtStart];
+        return {
+          ...prev,
+          coachRecommendations: recState,
+          aiConfig: {
+            ...prev.aiConfig,
+            providers: {
+              ...prev.aiConfig.providers,
+              [activeProviderAtStart]: {
+                ...prevCfg,
+                lastVerified: {
+                  ok: true,
+                  testedAt: Date.now(),
+                  model: prevCfg.model.trim() || recState.model || '',
+                  resolvedModel: recState.resolvedModel,
+                },
+              },
+            },
+          },
+        };
+      });
+      if (recState.items[0]?.tag) {
+        setCoachSelectedTag(recState.items[0].tag);
+      }
+    } catch (err) {
+      setCoachError(
+        err instanceof Error
+          ? err.message
+          : '获取 AI 推荐题型失败，请检查网络或模型配置'
+      );
+    } finally {
+      coachRecInFlightRef.current = false;
+      setCoachRecLoading(false);
+    }
   }, []);
 
   const handleGenerateLesson = useCallback(
@@ -633,11 +721,13 @@ export default function App() {
     setDiagnosisError(null);
     setDiagnosisNotice(null);
     setCoachError(null);
+    hasManualCoachTagRef.current = false;
     setState((prev) => ({
       ...prev,
       sessions: [],
       diagnoses: [],
       lessons: [],
+      coachRecommendations: undefined,
       currentPlan: DEFAULT_PLAN,
       placementCompleted: false,
       estimatedLevel: 'L1',
@@ -651,22 +741,20 @@ export default function App() {
     setDiagnosisError(null);
     setDiagnosisNotice(null);
     setCoachError(null);
+    hasManualCoachTagRef.current = false;
     setState(createInitialState());
   }, []);
 
   const handleLoadDemoData = useCallback(() => {
     const demo = buildSampleDemoData();
+    hasManualCoachTagRef.current = false;
     setState((prev) => ({
       ...prev,
       ...demo,
+      coachRecommendations: undefined,
       resolvedReviewMap: {},
     }));
   }, []);
-
-  const ambientAccent =
-    activeTab === 'plan' && todayProgress.isStageGoalMet
-      ? 'goal-met'
-      : activeTab;
 
   return (
     <div className="h-dvh w-full bg-[#EFEFF2] dark:bg-[#050507] overflow-hidden">
@@ -697,13 +785,6 @@ export default function App() {
           />
         ) : (
           <>
-            {/* Ambient Zenith Light Layer */}
-            <div
-              aria-hidden="true"
-              className="numa-ambient-layer"
-              data-accent={ambientAccent}
-            />
-
             {activeTab !== 'plan' &&
               (diagnosisLoading || diagnosisNotice || diagnosisError) && (
                 <div className="shrink-0 relative z-20 px-5 pt-[max(0.65rem,env(safe-area-inset-top))] -mb-1">
@@ -750,12 +831,13 @@ export default function App() {
                 </div>
               )}
 
-            <main className="relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden">
-              <div
-                key={activeTab}
-                className={`flex-1 min-h-0 flex flex-col ${tabAnimClass}`}
-              >
-                {activeTab === 'train' && (
+            <main className="relative z-10 flex-1 min-h-0 overflow-hidden">
+              {visitedTabs.includes('train') && (
+                <div
+                  className="numa-tab-panel flex flex-col"
+                  data-state={activeTab === 'train' ? 'active' : 'inactive'}
+                  aria-hidden={activeTab !== 'train'}
+                >
                   <TrainView
                     theme={state.settings.theme}
                     defaultQuestionCount={state.settings.defaultQuestionCount}
@@ -779,9 +861,15 @@ export default function App() {
                     onStartReviewDrill={handleStartReviewDrill}
                     onStartLevelDrill={handleStartLevelDrill}
                   />
-                )}
+                </div>
+              )}
 
-                {activeTab === 'plan' && (
+              {visitedTabs.includes('plan') && (
+                <div
+                  className="numa-tab-panel flex flex-col"
+                  data-state={activeTab === 'plan' ? 'active' : 'inactive'}
+                  aria-hidden={activeTab !== 'plan'}
+                >
                   <PlanView
                     currentPlan={state.currentPlan}
                     diagnoses={state.diagnoses}
@@ -795,7 +883,12 @@ export default function App() {
                     activeSubTab={planSubTab}
                     onChangeSubTab={setPlanSubTab}
                     coachSelectedTag={coachSelectedTag}
-                    onSelectCoachTag={setCoachSelectedTag}
+                    onSelectCoachTag={handleSelectCoachTag}
+                    coachRecommendationsInfo={coachRecInfo}
+                    coachRecLoading={coachRecLoading}
+                    onRefreshCoachRecommendations={
+                      handleRefreshCoachRecommendations
+                    }
                     lessons={state.lessons ?? []}
                     coachLoading={coachLoading}
                     coachReplying={coachReplying}
@@ -816,9 +909,15 @@ export default function App() {
                     onChangeThinkingMode={handleChangeThinkingMode}
                     onOpenSettings={() => handleOpenSettings('ai')}
                   />
-                )}
+                </div>
+              )}
 
-                {activeTab === 'stats' && (
+              {visitedTabs.includes('stats') && (
+                <div
+                  className="numa-tab-panel flex flex-col"
+                  data-state={activeTab === 'stats' ? 'active' : 'inactive'}
+                  aria-hidden={activeTab !== 'stats'}
+                >
                   <StatsView
                     sessions={state.sessions}
                     estimatedLevel={state.estimatedLevel}
@@ -830,9 +929,15 @@ export default function App() {
                     onOpenCoachForTag={handleOpenCoachForTag}
                     onLoadDemoData={handleLoadDemoData}
                   />
-                )}
+                </div>
+              )}
 
-                {activeTab === 'settings' && (
+              {visitedTabs.includes('settings') && (
+                <div
+                  className="numa-tab-panel flex flex-col"
+                  data-state={activeTab === 'settings' ? 'active' : 'inactive'}
+                  aria-hidden={activeTab !== 'settings'}
+                >
                   <SettingsView
                     settings={state.settings}
                     aiConfig={state.aiConfig}
@@ -847,8 +952,8 @@ export default function App() {
                     onResetAllData={handleResetAllData}
                     onFactoryReset={handleFactoryReset}
                   />
-                )}
-              </div>
+                </div>
+              )}
             </main>
 
             <BottomNav

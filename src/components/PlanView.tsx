@@ -21,6 +21,7 @@ import type {
   AIDiagnosisResult,
   AIStagePlan,
   AITechniqueLesson,
+  CoachTagRecommendation,
   PlanSubTab,
   SessionRecord,
   TagId,
@@ -42,7 +43,6 @@ import { CoachPanel } from './CoachPanel';
 import { ListPager, usePagination } from './ListPager';
 import { PagedViewport } from './PagedViewport';
 import { SegmentedPager } from './SegmentedPager';
-import { useSpotlight } from './useSpotlight';
 
 interface PlanViewProps {
   currentPlan: AIStagePlan;
@@ -58,6 +58,13 @@ interface PlanViewProps {
   onChangeSubTab: (tab: PlanSubTab) => void;
   coachSelectedTag: TagId;
   onSelectCoachTag: (tag: TagId) => void;
+  coachRecommendationsInfo: {
+    source: 'ai_coach' | 'ai_diagnosis' | 'algorithm';
+    summary?: string;
+    items: CoachTagRecommendation[];
+  };
+  coachRecLoading: boolean;
+  onRefreshCoachRecommendations: () => void;
   lessons: AITechniqueLesson[];
   coachLoading: boolean;
   coachReplying: boolean;
@@ -90,6 +97,9 @@ export function PlanView({
   onChangeSubTab,
   coachSelectedTag,
   onSelectCoachTag,
+  coachRecommendationsInfo,
+  coachRecLoading,
+  onRefreshCoachRecommendations,
   lessons,
   coachLoading,
   coachReplying,
@@ -108,7 +118,6 @@ export function PlanView({
   const [diagReportTab, setDiagReportTab] = useState<'latest' | 'archive'>('latest');
   const [reportSection, setReportSection] = useState<'core' | 'habit'>('core');
   const [expandedArchiveId, setExpandedArchiveId] = useState<string | null>(null);
-  const stageSpot = useSpotlight();
 
   const activePreset = getProviderMeta(aiConfig.activeProvider);
   const activeProviderCfg = aiConfig.providers[aiConfig.activeProvider];
@@ -246,32 +255,31 @@ export function PlanView({
         pageKey={activeSubTab}
         onChangeIndex={(idx) => onChangeSubTab(PLAN_PAGES[idx])}
         contentClassName="px-5 pb-4 space-y-3.5"
-      >
-        {activeSubTab === 'stage' && (
-          <>
-            {todayProgress.isStageGoalMet && (
-              <div className="numa-surface rounded-2xl px-4 py-3 border-emerald-500/30 bg-emerald-50/75 dark:bg-emerald-950/30 flex items-center justify-between gap-2 text-xs text-emerald-700 dark:text-emerald-300 numa-pop-in">
-                <div className="flex items-center gap-2 min-w-0">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span className="font-medium truncate">
-                    今日题量、正确率与速度均已达标
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onChangeSubTab('diagnosis')}
-                  className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-emerald-600 text-white text-[11px] font-medium shrink-0 numa-press"
-                >
-                  <span>去诊断</span>
-                  <ArrowRight className="w-3 h-3" />
-                </button>
-              </div>
-            )}
+        pages={[
+          {
+            key: 'stage',
+            render: () => (
+              <>
+                {todayProgress.isStageGoalMet && (
+                  <div className="numa-surface rounded-2xl px-4 py-3 border-emerald-500/30 bg-emerald-50/75 dark:bg-emerald-950/30 flex items-center justify-between gap-2 text-xs text-emerald-700 dark:text-emerald-300 numa-pop-in">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span className="font-medium truncate">
+                        今日题量、正确率与速度均已达标
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onChangeSubTab('diagnosis')}
+                      className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-emerald-600 text-white text-[11px] font-medium shrink-0 numa-press"
+                    >
+                      <span>去诊断</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
 
-            <section
-              {...stageSpot}
-              className="numa-surface-hero numa-spotlight rounded-2xl p-5 space-y-4"
-            >
+                <section className="numa-surface-hero rounded-2xl p-5 space-y-4">
               <div>
                 <div className="text-xs text-[#71717A] dark:text-[#A1A1AA]">
                   当前执行阶段
@@ -360,13 +368,15 @@ export function PlanView({
                 <span>开始今日计划训练</span>
               </button>
             </section>
-          </>
-        )}
-
-        {activeSubTab === 'diagnosis' && (
-          <>
-            {/* Compact AI Control Card */}
-            <section className="numa-surface rounded-2xl p-4 space-y-3">
+              </>
+            ),
+          },
+          {
+            key: 'diagnosis',
+            render: () => (
+              <>
+                {/* Compact AI Control Card */}
+                <section className="numa-surface rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F4F5F8] dark:bg-white/[0.04] border border-[#E4E4E7]/80 dark:border-white/[0.06]">
                 <div className="flex items-center gap-2 min-w-0 text-[11px]">
                   {verificationMatchesModel && lastVerified?.ok ? (
@@ -618,6 +628,38 @@ export function PlanView({
                             {latestDiagnosis.diagnosis_summary}
                           </p>
 
+                          {latestDiagnosis.recommended_focus_tags &&
+                            latestDiagnosis.recommended_focus_tags.length > 0 && (
+                              <div className="pt-2 border-t border-[#EAEAEA] dark:border-white/[0.06] space-y-1.5">
+                                <div className="text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                                  AI 推荐优先攻克（点击去技巧课堂）
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {latestDiagnosis.recommended_focus_tags.map((item) => (
+                                    <button
+                                      key={item.tag}
+                                      type="button"
+                                      onClick={() => {
+                                        onSelectCoachTag(item.tag);
+                                        onChangeSubTab('coach');
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 h-7 rounded-lg border border-[#EAEAEA] dark:border-white/[0.08] bg-[#FAFAFA] dark:bg-white/[0.04] hover:bg-[#F4F4F5] dark:hover:bg-white/[0.08] text-[11px] font-medium text-[#09090B] dark:text-[#FAFAFA] numa-press"
+                                    >
+                                      <span className="font-num text-[#2563EB] dark:text-[#60A5FA]">
+                                        {TAG_CATALOG[item.tag]?.level}
+                                      </span>
+                                      <span>
+                                        {TAG_CATALOG[item.tag]?.shortLabel ??
+                                          TAG_CATALOG[item.tag]?.label ??
+                                          item.tag}
+                                      </span>
+                                      <ArrowRight className="w-3 h-3 text-[#71717A]" />
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
                           <div className="pt-2.5 border-t border-[#EAEAEA] dark:border-white/[0.06] space-y-2">
                             <h3 className="text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
                               针对性速算口诀与技巧
@@ -779,26 +821,35 @@ export function PlanView({
                 </div>
               )}
             </section>
-          </>
-        )}
-
-        {activeSubTab === 'coach' && (
-          <CoachPanel
-            selectedTag={coachSelectedTag}
-            onSelectTag={onSelectCoachTag}
-            sessions={sessions}
-            lessons={lessons}
-            aiConfig={aiConfig}
-            loading={coachLoading}
-            replying={coachReplying}
-            error={coachError}
-            onGenerateLesson={onGenerateLesson}
-            onSendFollowUp={onSendCoachFollowUp}
-            onStartTagDrill={onStartTagDrill}
-            onOpenSettings={onOpenSettings}
-          />
-        )}
-      </PagedViewport>
+              </>
+            ),
+          },
+          {
+            key: 'coach',
+            render: () => (
+              <CoachPanel
+                selectedTag={coachSelectedTag}
+                onSelectTag={onSelectCoachTag}
+                recommendations={coachRecommendationsInfo.items}
+                recommendationSource={coachRecommendationsInfo.source}
+                recommendationSummary={coachRecommendationsInfo.summary}
+                recommending={coachRecLoading}
+                onRefreshRecommendations={onRefreshCoachRecommendations}
+                sessions={sessions}
+                lessons={lessons}
+                aiConfig={aiConfig}
+                loading={coachLoading}
+                replying={coachReplying}
+                error={coachError}
+                onGenerateLesson={onGenerateLesson}
+                onSendFollowUp={onSendCoachFollowUp}
+                onStartTagDrill={onStartTagDrill}
+                onOpenSettings={onOpenSettings}
+              />
+            ),
+          },
+        ]}
+      />
     </div>
   );
 }

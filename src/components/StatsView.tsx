@@ -39,7 +39,6 @@ import { LEVEL_CATALOG, TAG_CATALOG } from '../engine/tagCatalog';
 import { ListPager, usePagination } from './ListPager';
 import { PagedViewport } from './PagedViewport';
 import { SegmentedPager } from './SegmentedPager';
-import { useSpotlight } from './useSpotlight';
 
 interface StatsViewProps {
   sessions: SessionRecord[];
@@ -80,7 +79,6 @@ export function StatsView({
   const [filter, setFilter] = useState<FilterKey>('weak');
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const prevSessionsCountRef = useRef(sessions.length);
-  const heroSpot = useSpotlight();
 
   useEffect(() => {
     if (prevSessionsCountRef.current === 0 && sessions.length > 0) {
@@ -163,10 +161,7 @@ export function StatsView({
         </header>
 
         <div className="flex-1 min-h-0 flex items-center px-5 pb-6">
-          <section
-            {...heroSpot}
-            className="numa-surface-hero numa-spotlight rounded-2xl p-6 text-center space-y-4 w-full numa-view-in"
-          >
+          <section className="numa-surface-hero rounded-2xl p-6 text-center space-y-4 w-full numa-view-in">
             <div className="w-11 h-11 rounded-2xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-white/[0.04] flex items-center justify-center mx-auto text-[#2563EB] dark:text-[#60A5FA]">
               <BarChart3 className="w-5 h-5" />
             </div>
@@ -249,14 +244,13 @@ export function StatsView({
         pageKey={subTab}
         onChangeIndex={(idx) => setSubTab(STATS_PAGES[idx])}
         contentClassName="px-5 pb-4 space-y-3.5"
-      >
-        {subTab === 'overview' && (
-          <>
-            {/* 2x2 KPI Summary Card */}
-            <section
-              {...heroSpot}
-              className="numa-surface-hero numa-spotlight rounded-2xl overflow-hidden grid grid-cols-2"
-            >
+        pages={[
+          {
+            key: 'overview',
+            render: () => (
+              <>
+                {/* 2x2 KPI Summary Card */}
+                <section className="numa-surface-hero rounded-2xl overflow-hidden grid grid-cols-2">
               <div className="p-3.5 border-b border-r border-[#EAEAEA]/80 dark:border-white/[0.06]">
                 <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
                   累计题量
@@ -439,11 +433,13 @@ export function StatsView({
                 </span>
               </button>
             )}
-          </>
-        )}
-
-        {subTab === 'habits' && (
-          <section className="numa-surface-hero rounded-2xl p-4 space-y-3.5">
+              </>
+            ),
+          },
+          {
+            key: 'habits',
+            render: () => (
+              <section className="numa-surface-hero rounded-2xl p-4 space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
@@ -603,10 +599,12 @@ export function StatsView({
                 </div>
               )}
           </section>
-        )}
-
-        {subTab === 'tags' && (
-          <section className="space-y-3">
+            ),
+          },
+          {
+            key: 'tags',
+            render: () => (
+              <section className="space-y-3">
             <div className="grid grid-cols-[auto_repeat(6,minmax(0,1fr))] gap-1">
               {(['weak', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6'] as FilterKey[]).map(
                 (key) => (
@@ -726,10 +724,12 @@ export function StatsView({
               </button>
             )}
           </section>
-        )}
-
-        {subTab === 'review' && (
-          <section className="space-y-3">
+            ),
+          },
+          {
+            key: 'review',
+            render: () => (
+              <section className="space-y-3">
             <SegmentedPager
               size="sm"
               ariaLabel="复盘队列分类切换"
@@ -1023,8 +1023,10 @@ export function StatsView({
               </div>
             )}
           </section>
-        )}
-      </PagedViewport>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 }

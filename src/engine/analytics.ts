@@ -3,6 +3,8 @@ import type {
   AIDiagnosisResult,
   AIStagePlan,
   AttemptRecord,
+  CoachRecommendationState,
+  CoachTagRecommendation,
   ErrorPatternId,
   LevelId,
   Question,
@@ -21,6 +23,48 @@ export const LEVEL_EXPECTED_MS: Record<LevelId, number> = {
   L4: 4200,
   L5: 3800,
   L6: 5400,
+};
+
+export const TAG_EXPECTED_MS: Record<TagId, number> = {
+  add_20_no_carry: 1400,
+  add_20_carry: 2000,
+  sub_20_no_borrow: 1500,
+  sub_20_borrow: 2200,
+  add_100_no_carry: 2000,
+  add_100_carry: 2900,
+  sub_100_no_borrow: 2100,
+  sub_100_borrow: 3200,
+  mul_table: 1800,
+  div_table: 2100,
+  mul_tens: 2400,
+  div_tens: 2600,
+  mul_2x1: 3500,
+  add_sub_3digit: 4200,
+  mul_2x2: 5800,
+  div_multi: 4400,
+  dec_add_sub_1dp: 3000,
+  dec_mul_int: 3600,
+  dec_mul_dec_1dp: 4600,
+  dec_div_exact: 3800,
+  mixed_int_dec_add_sub: 4400,
+  mixed_int_dec_mul_div: 4800,
+  mixed_two_step: 6200,
+};
+
+export const TAG_PREREQUISITES: Partial<Record<TagId, TagId[]>> = {
+  add_100_carry: ['add_20_carry'],
+  sub_100_borrow: ['sub_20_borrow'],
+  add_sub_3digit: ['add_100_carry', 'sub_100_borrow'],
+  mul_2x1: ['mul_table', 'add_100_carry'],
+  mul_2x2: ['mul_2x1', 'add_sub_3digit'],
+  div_multi: ['div_table', 'sub_100_borrow'],
+  dec_add_sub_1dp: ['add_100_carry', 'sub_100_borrow'],
+  dec_mul_int: ['mul_2x1', 'mul_table'],
+  dec_mul_dec_1dp: ['dec_mul_int'],
+  dec_div_exact: ['div_table', 'div_tens'],
+  mixed_int_dec_add_sub: ['dec_add_sub_1dp'],
+  mixed_int_dec_mul_div: ['dec_mul_int', 'dec_div_exact'],
+  mixed_two_step: ['mixed_int_dec_add_sub', 'mixed_int_dec_mul_div'],
 };
 
 export const ERROR_PATTERN_LABELS: Record<ErrorPatternId, string> = {
@@ -45,7 +89,8 @@ function percentile(sorted: number[], p: number): number {
 
 export function classifyErrorPattern(
   userInput: string,
-  correctAnswer: string
+  correctAnswer: string,
+  expression?: string
 ): ErrorPatternId {
   const u = userInput.trim();
   const c = correctAnswer.trim();
@@ -83,6 +128,18 @@ export function classifyErrorPattern(
       (hasDecimal && diff.equals(1))
     ) {
       return 'carry_borrow_10';
+    }
+
+    // Multiplication table slip off by one factor (e.g. 7 × 8 -> 48 or 64)
+    if (expression && !hasDecimal) {
+      const mulMatch = expression.match(/^(\d+)\s*×\s*(\d+)$/);
+      if (mulMatch) {
+        const fa = Number(mulMatch[1]);
+        const fb = Number(mulMatch[2]);
+        if (diff.equals(fa) || diff.equals(fb)) {
+          return 'ones_digit_slip';
+        }
+      }
     }
 
     // Digit transposition (e.g. "45" vs "54")
@@ -158,6 +215,14 @@ export interface TagPerformance {
   hesitationRate: number; // 0..1 rate of backspace/clear/selfCorrected
   masteryScore: number; // 0..100
   trend: 'improving' | 'steady' | 'declining';
+  expectedMs: number;
+  speedRatio: number;
+  stabilityRatio: number;
+  confidence: 'low' | 'medium' | 'high';
+  errorCount: number;
+  dominantErrorPattern?: ErrorPatternId;
+  daysSinceLastPractice: number;
+  priorityReason: string;
 }
 
 export interface DailyTrendPoint {
@@ -189,12 +254,31 @@ export function flattenAttempts(sessions: SessionRecord[]): AttemptRecord[] {
   return all;
 }
 
-export function computeTagStats(records: AttemptRecord[]): TagPerformance[] {
+export function getExpectedMsForTag(tag: TagId): number {
+  const info = TAG_CATALOG[tag];
+  return TAG_EXPECTED_MS[tag] ?? LEVEL_EXPECTED_MS[info?.level ?? 'L2'] ?? 3200;
+}
+
+export function getWinsorizedDurationMs(
+  durationMs: number,
+  tag: TagId
+): number {
+  const expectedMs = getExpectedMsForTag(tag);
+  const cap = Math.max(15000, Math.round(expectedMs * 4.5));
+  return Math.min(Math.max(120, durationMs), cap);
+}
+
+export function computeTagStats(
+  records: AttemptRecord[],
+  referenceNow?: number
+): TagPerformance[] {
   const buckets = new Map<TagId, AttemptRecord[]>();
+  let latestGlobalTs = 0;
 
   for (const rec of records) {
     const tag = rec.primaryTag;
     if (!(tag in TAG_CATALOG)) continue;
+    if (rec.timestamp > latestGlobalTs) latestGlobalTs = rec.timestamp;
     const list = buckets.get(tag);
     if (list) {
       list.push(rec);
@@ -203,25 +287,37 @@ export function computeTagStats(records: AttemptRecord[]): TagPerformance[] {
     }
   }
 
+  const anchorTs =
+    typeof referenceNow === 'number' && Number.isFinite(referenceNow)
+      ? Math.max(referenceNow, latestGlobalTs)
+      : latestGlobalTs;
+
   const results: TagPerformance[] = [];
   for (const [tag, rawList] of buckets.entries()) {
     const info = TAG_CATALOG[tag];
     const sorted = [...rawList].sort((a, b) => a.timestamp - b.timestamp);
     const total = sorted.length;
     const correct = sorted.filter((r) => r.isCorrect).length;
+    const errorCount = total - correct;
     const accuracy = total > 0 ? correct / total : 0;
-    const sumMs = sorted.reduce((acc, r) => acc + r.durationMs, 0);
+
+    const expectedMs = getExpectedMsForTag(tag);
+    const winsorized = sorted.map((r) => getWinsorizedDurationMs(r.durationMs, tag));
+    const sumMs = winsorized.reduce((acc, ms) => acc + ms, 0);
     const avgMs = total > 0 ? Math.round(sumMs / total) : 0;
 
-    // Exponential recency-decayed Empirical Bayes accuracy
+    // Dual-decay (sequence + 7-day half-life time decay) Empirical Bayes accuracy
     let weightedCorrect = 0;
     let weightedTotal = 0;
     for (let i = 0; i < total; i += 1) {
-      const decay = Math.pow(0.9, total - 1 - i);
-      weightedTotal += decay;
-      if (sorted[i].isCorrect) weightedCorrect += decay;
+      const ageDays = Math.max(0, (anchorTs - sorted[i].timestamp) / 86400000);
+      const seqDecay = Math.pow(0.92, total - 1 - i);
+      const timeDecay = Math.pow(0.5, ageDays / 7);
+      const weight = seqDecay * timeDecay;
+      weightedTotal += weight;
+      if (sorted[i].isCorrect) weightedCorrect += weight;
     }
-    const priorWeight = 1.5;
+    const priorWeight = 1.8;
     const priorMean = 0.85;
     const bayesianAcc =
       (weightedCorrect + priorWeight * priorMean) /
@@ -233,7 +329,7 @@ export function computeTagStats(records: AttemptRecord[]): TagPerformance[] {
         ? recentSlice.filter((r) => r.isCorrect).length / recentSlice.length
         : accuracy;
 
-    const durations = sorted.map((r) => r.durationMs).sort((a, b) => a - b);
+    const durations = [...winsorized].sort((a, b) => a - b);
     const p50Ms = Math.round(percentile(durations, 0.5));
     const p75Ms = percentile(durations, 0.75);
     const p90Ms = Math.round(percentile(durations, 0.9));
@@ -243,7 +339,12 @@ export function computeTagStats(records: AttemptRecord[]): TagPerformance[] {
       .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
     const avgFirstKeyMs =
       firstKeys.length > 0
-        ? Math.round(firstKeys.reduce((s, v) => s + v, 0) / firstKeys.length)
+        ? Math.round(
+            firstKeys.reduce(
+              (s, v) => s + Math.min(v, Math.max(15000, expectedMs * 4.5)),
+              0
+            ) / firstKeys.length
+          )
         : 0;
 
     const hesitationCount = sorted.filter(
@@ -254,43 +355,100 @@ export function computeTagStats(records: AttemptRecord[]): TagPerformance[] {
     ).length;
     const hesitationRate = total > 0 ? hesitationCount / total : 0;
 
-    const expectedMs = LEVEL_EXPECTED_MS[info.level] ?? 3200;
-    const normLatency = Math.min(2.0, p75Ms / expectedMs);
-    const weaknessScore = Number(
-      (
-        (1 - bayesianAcc) * 100 +
-        normLatency * 22 +
-        hesitationRate * 12
-      ).toFixed(2)
-    );
-    const masteryScore = Math.max(
-      0,
-      Math.min(
-        100,
-        Math.round(bayesianAcc * 75 + Math.max(0, 1 - normLatency * 0.45) * 25)
-      )
-    );
+    const speedRatio =
+      expectedMs > 0 ? Number((p50Ms / expectedMs).toFixed(2)) : 1;
+    const stabilityRatio =
+      p50Ms > 0 ? Number((p90Ms / p50Ms).toFixed(2)) : 1;
+    const normLatency = Math.min(2.2, p75Ms / expectedMs);
+    const confidence: TagPerformance['confidence'] =
+      total < 3 ? 'low' : total < 8 ? 'medium' : 'high';
+
+    const errCounts = new Map<ErrorPatternId, number>();
+    for (const r of sorted) {
+      if (r.isCorrect) continue;
+      const pattern =
+        r.errorPattern ??
+        classifyErrorPattern(r.userInput, r.correctAnswer, r.expression);
+      errCounts.set(pattern, (errCounts.get(pattern) ?? 0) + 1);
+    }
+    let dominantErrorPattern: ErrorPatternId | undefined;
+    let maxErrCount = 0;
+    for (const [pattern, cnt] of errCounts.entries()) {
+      if (cnt > maxErrCount) {
+        maxErrCount = cnt;
+        dominantErrorPattern = pattern;
+      }
+    }
+
+    const daysSinceLastPractice =
+      total > 0
+        ? Math.max(
+            0,
+            Number(((anchorTs - sorted[total - 1].timestamp) / 86400000).toFixed(1))
+          )
+        : 0;
 
     let trend: TagPerformance['trend'] = 'steady';
     if (total >= 4) {
       const mid = Math.floor(total / 2);
       const firstHalf = sorted.slice(0, mid);
       const secondHalf = sorted.slice(mid);
+      const firstWinsor = winsorized.slice(0, mid);
+      const secondWinsor = winsorized.slice(mid);
       const acc1 =
         firstHalf.filter((r) => r.isCorrect).length / firstHalf.length;
       const acc2 =
         secondHalf.filter((r) => r.isCorrect).length / secondHalf.length;
       const ms1 =
-        firstHalf.reduce((s, r) => s + r.durationMs, 0) / firstHalf.length;
+        firstWinsor.reduce((s, ms) => s + ms, 0) / firstWinsor.length;
       const ms2 =
-        secondHalf.reduce((s, r) => s + r.durationMs, 0) / secondHalf.length;
+        secondWinsor.reduce((s, ms) => s + ms, 0) / secondWinsor.length;
       const accDelta = acc2 - acc1;
       const speedGain = ms1 - ms2;
-      if (accDelta >= 0.08 || (accDelta >= -0.02 && speedGain >= 350)) {
+      const gainThreshold = Math.max(250, expectedMs * 0.12);
+      if (accDelta >= 0.08 || (accDelta >= -0.02 && speedGain >= gainThreshold)) {
         trend = 'improving';
-      } else if (accDelta <= -0.08 || speedGain <= -450) {
+      } else if (accDelta <= -0.08 || speedGain <= -gainThreshold * 1.25) {
         trend = 'declining';
       }
+    }
+
+    const trendAdj = trend === 'declining' ? 6 : trend === 'improving' ? -4 : 0;
+    const rawWeakness =
+      (1 - bayesianAcc) * 100 +
+      Math.max(0, normLatency - 0.85) * 26 +
+      hesitationRate * 14 +
+      Math.max(0, Math.min(2.5, stabilityRatio) - 1.5) * 8 +
+      trendAdj;
+    const sampleDampening = total === 1 && correct === 0 ? 0.85 : 1;
+    const weaknessScore = Number(
+      Math.max(0, rawWeakness * sampleDampening).toFixed(2)
+    );
+
+    const fluencyScore = Math.max(0, Math.min(1, 1.35 - normLatency * 0.45));
+    const cleanBonus = Math.max(0, 1 - hesitationRate) * 8;
+    let rawMastery = bayesianAcc * 70 + fluencyScore * 22 + cleanBonus;
+    if (total < 3) {
+      rawMastery = Math.min(rawMastery, 78 + total * 5);
+    }
+    const masteryScore = Math.max(0, Math.min(100, Math.round(rawMastery)));
+
+    const accPct = Math.round(accuracy * 100);
+    let priorityReason: string;
+    if (errorCount > 0 && accuracy < 0.85) {
+      priorityReason = dominantErrorPattern
+        ? `正确率 ${accPct}%，「${ERROR_PATTERN_LABELS[dominantErrorPattern]}」最集中`
+        : `正确率 ${accPct}%，错题相对偏多，需优先夯实准确度`;
+    } else if (speedRatio >= 1.35) {
+      priorityReason = `中位耗时达基线 ${speedRatio}×，适合用速算拆解提速`;
+    } else if (hesitationRate >= 0.25) {
+      priorityReason = `退格犹豫率 ${Math.round(hesitationRate * 100)}%，需稳定高位心算节奏`;
+    } else if (trend === 'declining') {
+      priorityReason = '近期发挥有所波动，建议专项巩固稳住手感';
+    } else if (stabilityRatio >= 1.85) {
+      priorityReason = `长尾耗时波动偏大（P90/P50=${stabilityRatio}×），消除临界卡点`;
+    } else {
+      priorityReason = `当前正确率 ${accPct}%，可继续压缩至 ${(expectedMs / 1000).toFixed(1)}s 内条件反射`;
     }
 
     results.push({
@@ -309,6 +467,14 @@ export function computeTagStats(records: AttemptRecord[]): TagPerformance[] {
       hesitationRate,
       masteryScore,
       trend,
+      expectedMs,
+      speedRatio,
+      stabilityRatio,
+      confidence,
+      errorCount,
+      ...(dominantErrorPattern ? { dominantErrorPattern } : {}),
+      daysSinceLastPractice,
+      priorityReason,
     });
   }
 
@@ -428,15 +594,22 @@ export function computePlacementRecommendation(records: AttemptRecord[]): {
     const accuracy = total > 0 ? correct / total : 0;
     const avgMs =
       total > 0
-        ? subset.reduce((sum, r) => sum + r.durationMs, 0) / total
+        ? subset.reduce(
+            (sum, r) => sum + getWinsorizedDurationMs(r.durationMs, r.primaryTag),
+            0
+          ) / total
         : 9999;
-    return { level: lvl.id, accuracy, avgMs, total };
+    const expectedLevelMs = LEVEL_EXPECTED_MS[lvl.id] ?? 3200;
+    return { level: lvl.id, accuracy, avgMs, expectedLevelMs, total };
   });
 
-  // Find the first level where accuracy < 85% or avgMs > 4500ms
+  // Find the first level where accuracy < 85% or avgMs exceeds 1.45× level baseline
   let targetLevel: LevelId = 'L6';
   for (const ls of levelScores) {
-    if (ls.total > 0 && (ls.accuracy < 0.85 || ls.avgMs > 4500)) {
+    if (
+      ls.total > 0 &&
+      (ls.accuracy < 0.85 || ls.avgMs > ls.expectedLevelMs * 1.45)
+    ) {
       targetLevel = ls.level;
       break;
     }
@@ -447,9 +620,9 @@ export function computePlacementRecommendation(records: AttemptRecord[]): {
   let weights: TagWeight[];
 
   if (weakestTags.length >= 2) {
-    const raw: TagWeight[] = weakestTags.map((t, idx) => ({
+    const raw: TagWeight[] = weakestTags.map((t) => ({
       tag: t.tag,
-      weight: Math.max(0.15, 0.4 - idx * 0.08),
+      weight: Math.max(5, t.weaknessScore),
     }));
     weights = normalizeWeights(raw);
   } else {
@@ -463,13 +636,22 @@ export function computePlacementRecommendation(records: AttemptRecord[]): {
   const lvlTitle =
     LEVEL_CATALOG.find((l) => l.id === targetLevel)?.title ?? '核心口算夯实';
 
+  const weightedExpected = weights.reduce(
+    (sum, w) => sum + getExpectedMsForTag(w.tag) * w.weight,
+    0
+  );
+  const targetAvgMs = Math.max(
+    1800,
+    Math.min(5200, Math.round(weightedExpected * 1.12))
+  );
+
   return {
     estimatedLevel: targetLevel,
     recommendedPlan: {
       stage_name: `${targetLevel} · ${lvlTitle}专项强化`,
       daily_questions: 25,
       target_accuracy: 0.92,
-      target_avg_ms: targetLevel === 'L1' || targetLevel === 'L2' ? 2800 : 4200,
+      target_avg_ms: targetAvgMs,
       weights,
     },
   };
@@ -495,6 +677,9 @@ export interface MultiSessionReview {
   earlierAvgMs: number;
   recentAvgMs: number;
   speedDeltaMs: number; // Negative means faster in recent practice
+  earlierSpeedRatio: number;
+  recentSpeedRatio: number;
+  normalizedSpeedDeltaPct: number; // Negative means faster relative to tag difficulty baseline
   p50Ms: number;
   p90Ms: number;
   stabilityRatio: number;
@@ -534,6 +719,9 @@ export function computeMultiSessionReview(
       earlierAvgMs: 0,
       recentAvgMs: 0,
       speedDeltaMs: 0,
+      earlierSpeedRatio: 1,
+      recentSpeedRatio: 1,
+      normalizedSpeedDeltaPct: 0,
       p50Ms: 0,
       p90Ms: 0,
       stabilityRatio: 1,
@@ -553,10 +741,13 @@ export function computeMultiSessionReview(
     };
   }
 
+  const effectiveDurations = attempts.map((r) =>
+    getWinsorizedDurationMs(r.durationMs, r.primaryTag)
+  );
   const totalCorrect = attempts.filter((r) => r.isCorrect).length;
   const overallAccuracyPct = Math.round((totalCorrect / totalQuestions) * 100);
   const overallAvgMs = Math.round(
-    attempts.reduce((s, r) => s + r.durationMs, 0) / totalQuestions
+    effectiveDurations.reduce((s, ms) => s + ms, 0) / totalQuestions
   );
 
   // Split chronologically into earlier vs recent cohorts
@@ -582,17 +773,44 @@ export function computeMultiSessionReview(
         : 0;
     const ms =
       list.length > 0
-        ? Math.round(list.reduce((s, r) => s + r.durationMs, 0) / list.length)
+        ? Math.round(
+            list.reduce(
+              (s, r) => s + getWinsorizedDurationMs(r.durationMs, r.primaryTag),
+              0
+            ) / list.length
+          )
         : 0;
-    return { acc, ms };
+    const speedRatio =
+      list.length > 0
+        ? Number(
+            (
+              list.reduce(
+                (s, r) =>
+                  s +
+                  getWinsorizedDurationMs(r.durationMs, r.primaryTag) /
+                    getExpectedMsForTag(r.primaryTag),
+                0
+              ) / list.length
+            ).toFixed(2)
+          )
+        : 1;
+    return { acc, ms, speedRatio };
   };
 
   const earlierStats = calcStats(earlierRecords);
   const recentStats = calcStats(recentRecords);
   const accuracyDeltaPct = recentStats.acc - earlierStats.acc;
   const speedDeltaMs = recentStats.ms - earlierStats.ms;
+  const normalizedSpeedDeltaPct =
+    earlierStats.speedRatio > 0
+      ? Math.round(
+          ((recentStats.speedRatio - earlierStats.speedRatio) /
+            earlierStats.speedRatio) *
+            100
+        )
+      : 0;
 
-  const durations = attempts.map((r) => r.durationMs).sort((a, b) => a - b);
+  const durations = [...effectiveDurations].sort((a, b) => a - b);
   const p50Ms = Math.round(percentile(durations, 0.5));
   const p90Ms = Math.round(percentile(durations, 0.9));
   const stabilityRatio =
@@ -607,8 +825,15 @@ export function computeMultiSessionReview(
   let thinkSharePct = 0;
   if (timedRecords.length > 0) {
     avgFirstKeyMs = Math.round(
-      timedRecords.reduce((s, r) => s + (r.firstKeyMs ?? 0), 0) /
-        timedRecords.length
+      timedRecords.reduce(
+        (s, r) =>
+          s +
+          Math.min(
+            r.firstKeyMs ?? 0,
+            getWinsorizedDurationMs(r.durationMs, r.primaryTag)
+          ),
+        0
+      ) / timedRecords.length
     );
     avgTypingMs = Math.round(
       timedRecords.reduce(
@@ -664,13 +889,19 @@ export function computeMultiSessionReview(
   const correctAvgMs =
     correctList.length > 0
       ? Math.round(
-          correctList.reduce((s, r) => s + r.durationMs, 0) / correctList.length
+          correctList.reduce(
+            (s, r) => s + getWinsorizedDurationMs(r.durationMs, r.primaryTag),
+            0
+          ) / correctList.length
         )
       : overallAvgMs;
   const wrongAvgMs =
     wrongList.length > 0
       ? Math.round(
-          wrongList.reduce((s, r) => s + r.durationMs, 0) / wrongList.length
+          wrongList.reduce(
+            (s, r) => s + getWinsorizedDurationMs(r.durationMs, r.primaryTag),
+            0
+          ) / wrongList.length
         )
       : 0;
 
@@ -700,7 +931,8 @@ export function computeMultiSessionReview(
   >();
   for (const w of wrongList) {
     const pattern =
-      w.errorPattern ?? classifyErrorPattern(w.userInput, w.correctAnswer);
+      w.errorPattern ??
+      classifyErrorPattern(w.userInput, w.correctAnswer, w.expression);
     const prev = errBuckets.get(pattern);
     if (!prev) {
       errBuckets.set(pattern, { count: 1, sample: w });
@@ -725,13 +957,18 @@ export function computeMultiSessionReview(
   // Actionable Chinese retrospective insights
   const insights: string[] = [];
   if (sortedSessions.length >= 2) {
-    const accSign = accuracyDeltaPct >= 0 ? `+${accuracyDeltaPct}` : `${accuracyDeltaPct}`;
-    const spdStr =
-      speedDeltaMs <= -100
-        ? `提速 ${(Math.abs(speedDeltaMs) / 1000).toFixed(2)}s/题`
-        : speedDeltaMs >= 100
-          ? `放慢 ${(speedDeltaMs / 1000).toFixed(2)}s/题`
-          : '速度基本持平';
+    const accSign =
+      accuracyDeltaPct >= 0 ? `+${accuracyDeltaPct}` : `${accuracyDeltaPct}`;
+    let spdStr: string;
+    if (speedDeltaMs <= -100) {
+      spdStr = `提速 ${(Math.abs(speedDeltaMs) / 1000).toFixed(2)}s/题`;
+    } else if (speedDeltaMs >= 100 && normalizedSpeedDeltaPct <= -5) {
+      spdStr = `进阶高难度后相对基线提速 ${Math.abs(normalizedSpeedDeltaPct)}%`;
+    } else if (speedDeltaMs >= 100) {
+      spdStr = `放慢 ${(speedDeltaMs / 1000).toFixed(2)}s/题`;
+    } else {
+      spdStr = '速度基本持平';
+    }
     insights.push(
       `跨 ${sortedSessions.length} 次对比：近期正确率 ${recentStats.acc}%（较前期 ${accSign}%），平均反应 ${spdStr}，P90/P50 波动比 ${stabilityRatio}×。`
     );
@@ -779,6 +1016,9 @@ export function computeMultiSessionReview(
     earlierAvgMs: earlierStats.ms,
     recentAvgMs: recentStats.ms,
     speedDeltaMs,
+    earlierSpeedRatio: earlierStats.speedRatio,
+    recentSpeedRatio: recentStats.speedRatio,
+    normalizedSpeedDeltaPct,
     p50Ms,
     p90Ms,
     stabilityRatio,
@@ -798,6 +1038,370 @@ export function computeMultiSessionReview(
   };
 }
 
+export interface DiagnosticLevelSummary {
+  level: LevelId;
+  title: string;
+  total: number;
+  accuracyPct: number;
+  avgMasteryScore: number;
+  avgSpeedRatio: number;
+  status: 'untested' | 'weak' | 'practicing' | 'mastered';
+}
+
+export interface PrerequisiteBottleneck {
+  targetTag: TagId;
+  targetLabel: string;
+  prereqTag: TagId;
+  prereqLabel: string;
+  reason: string;
+}
+
+export interface CandidateFocusTag {
+  tag: TagId;
+  priority: 'high' | 'medium' | 'consolidate';
+  reason: string;
+  masteryScore: number;
+  accuracyPct: number;
+  speedRatio: number;
+}
+
+export interface DiagnosticBaseline {
+  levelMastery: DiagnosticLevelSummary[];
+  prerequisiteBottlenecks: PrerequisiteBottleneck[];
+  zpdFrontier: {
+    focusLevel: LevelId;
+    stretchLevel: LevelId | null;
+    stretchTags: TagId[];
+    readyForAdvance: boolean;
+  };
+  baselineWeights: TagWeight[];
+  normalizedSpeedTrend: {
+    earlierSpeedRatio: number;
+    recentSpeedRatio: number;
+    normalizedSpeedDeltaPct: number;
+  };
+  candidateFocusTags: CandidateFocusTag[];
+}
+
+export function computeDiagnosticBaseline(
+  sessions: SessionRecord[],
+  currentPlan: AIStagePlan
+): DiagnosticBaseline {
+  const allRecords = flattenAttempts(sessions);
+  const tagStats = computeTagStats(allRecords);
+  const tagStatMap = new Map(tagStats.map((t) => [t.tag, t]));
+  const multiReview = computeMultiSessionReview(sessions);
+
+  const levelMastery: DiagnosticLevelSummary[] = LEVEL_CATALOG.map((lvl) => {
+    const subset = allRecords.filter((r) => r.level === lvl.id);
+    const total = subset.length;
+    if (total === 0) {
+      return {
+        level: lvl.id,
+        title: lvl.title,
+        total: 0,
+        accuracyPct: 0,
+        avgMasteryScore: 0,
+        avgSpeedRatio: 1,
+        status: 'untested',
+      };
+    }
+
+    const correct = subset.filter((r) => r.isCorrect).length;
+    const accuracyPct = Math.round((correct / total) * 100);
+    const lvlTags = tagStats.filter((t) => t.level === lvl.id);
+    const avgMasteryScore =
+      lvlTags.length > 0
+        ? Math.round(
+            lvlTags.reduce((s, t) => s + t.masteryScore, 0) / lvlTags.length
+          )
+        : accuracyPct;
+    const avgSpeedRatio = Number(
+      (
+        subset.reduce(
+          (s, r) =>
+            s +
+            getWinsorizedDurationMs(r.durationMs, r.primaryTag) /
+              getExpectedMsForTag(r.primaryTag),
+          0
+        ) / total
+      ).toFixed(2)
+    );
+
+    let status: DiagnosticLevelSummary['status'] = 'practicing';
+    if (accuracyPct < 85 || avgSpeedRatio > 1.35 || avgMasteryScore < 68) {
+      status = 'weak';
+    } else if (
+      accuracyPct >= 92 &&
+      avgSpeedRatio <= 1.15 &&
+      avgMasteryScore >= 82 &&
+      total >= 4
+    ) {
+      status = 'mastered';
+    }
+
+    return {
+      level: lvl.id,
+      title: lvl.title,
+      total,
+      accuracyPct,
+      avgMasteryScore,
+      avgSpeedRatio,
+      status,
+    };
+  });
+
+  // Detect prerequisite bottlenecks (higher tag weak while underlying prerequisite is also shaky)
+  const prerequisiteBottlenecks: PrerequisiteBottleneck[] = [];
+  const seenPrereq = new Set<TagId>();
+  for (const t of tagStats) {
+    if (t.accuracy >= 0.88 && t.speedRatio <= 1.3 && t.masteryScore >= 72) {
+      continue;
+    }
+    const prereqs = TAG_PREREQUISITES[t.tag] ?? [];
+    for (const pTag of prereqs) {
+      if (seenPrereq.has(pTag)) continue;
+      const pStat = tagStatMap.get(pTag);
+      if (
+        pStat &&
+        (pStat.accuracy < 0.88 ||
+          pStat.speedRatio > 1.3 ||
+          pStat.masteryScore < 72)
+      ) {
+        seenPrereq.add(pTag);
+        prerequisiteBottlenecks.push({
+          targetTag: t.tag,
+          targetLabel: t.label,
+          prereqTag: pTag,
+          prereqLabel: pStat.label,
+          reason: `${t.label}依赖前置「${pStat.label}」（正确率 ${Math.round(
+            pStat.accuracy * 100
+          )}%，耗时 ${pStat.speedRatio}×基线），先补地基提速更明显`,
+        });
+      }
+    }
+  }
+
+  // Zone of Proximal Development (ZPD) frontier detection
+  const weakLevel = levelMastery.find((l) => l.status === 'weak');
+  const practicingLevel = levelMastery.find((l) => l.status === 'practicing');
+  let lastMasteredIdx = -1;
+  for (let i = 0; i < levelMastery.length; i += 1) {
+    if (levelMastery[i].status === 'mastered') lastMasteredIdx = i;
+  }
+  const untestedNext =
+    lastMasteredIdx >= 0 &&
+    lastMasteredIdx + 1 < levelMastery.length &&
+    levelMastery[lastMasteredIdx + 1].status === 'untested'
+      ? levelMastery[lastMasteredIdx + 1].level
+      : null;
+
+  const focusLevel: LevelId =
+    weakLevel?.level ?? practicingLevel?.level ?? untestedNext ?? 'L6';
+  const focusIdx = LEVEL_CATALOG.findIndex((l) => l.id === focusLevel);
+  const focusSummary = levelMastery[focusIdx];
+  const readyForAdvance = Boolean(
+    focusSummary &&
+      focusSummary.status !== 'weak' &&
+      focusSummary.accuracyPct >= 88 &&
+      focusSummary.total >= 3
+  );
+  const stretchLevel =
+    focusIdx >= 0 && focusIdx + 1 < LEVEL_CATALOG.length
+      ? LEVEL_CATALOG[focusIdx + 1].id
+      : null;
+  const stretchTags = stretchLevel
+    ? (LEVEL_CATALOG.find((l) => l.id === stretchLevel)?.tags.slice(0, 2) ?? [])
+    : [];
+
+  // Algorithmic baseline weights
+  let baselineWeights: TagWeight[];
+  if (tagStats.length === 0) {
+    baselineWeights = normalizeWeights(currentPlan.weights);
+  } else {
+    const scoreMap = new Map<TagId, number>();
+    for (const t of tagStats.slice(0, 4)) {
+      scoreMap.set(t.tag, Math.max(8, t.weaknessScore));
+    }
+    for (const b of prerequisiteBottlenecks.slice(0, 2)) {
+      scoreMap.set(b.prereqTag, (scoreMap.get(b.prereqTag) ?? 12) + 15);
+    }
+    if (readyForAdvance && stretchTags.length > 0 && !scoreMap.has(stretchTags[0])) {
+      const currentTotal = Array.from(scoreMap.values()).reduce((s, v) => s + v, 0);
+      scoreMap.set(stretchTags[0], Math.max(10, currentTotal * 0.22));
+    }
+    const rawWeights = Array.from(scoreMap.entries())
+      .map(([tag, weight]) => ({ tag, weight }))
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, 5);
+    baselineWeights = normalizeWeights(rawWeights);
+  }
+
+  // Candidate focus tags (Top 3-4)
+  const candidateFocusTags: CandidateFocusTag[] = [];
+  const addedTags = new Set<TagId>();
+  const bottleneckReasonByPrereq = new Map(
+    prerequisiteBottlenecks.map((b) => [b.prereqTag, b.reason])
+  );
+
+  // Boost any prerequisite bottleneck first if its weakness is substantial
+  for (const b of prerequisiteBottlenecks) {
+    if (candidateFocusTags.length >= 2) break;
+    const stat = tagStatMap.get(b.prereqTag);
+    if (!stat) continue;
+    addedTags.add(b.prereqTag);
+    candidateFocusTags.push({
+      tag: b.prereqTag,
+      priority: 'high',
+      reason: b.reason,
+      masteryScore: stat.masteryScore,
+      accuracyPct: Math.round(stat.accuracy * 100),
+      speedRatio: stat.speedRatio,
+    });
+  }
+
+  for (const stat of tagStats) {
+    if (candidateFocusTags.length >= 4) break;
+    if (addedTags.has(stat.tag)) continue;
+    addedTags.add(stat.tag);
+    const accPct = Math.round(stat.accuracy * 100);
+    const priority: CandidateFocusTag['priority'] =
+      candidateFocusTags.length === 0 ||
+      stat.accuracy < 0.85 ||
+      stat.speedRatio >= 1.35
+        ? 'high'
+        : stat.weaknessScore >= 18 || stat.accuracy < 0.92
+          ? 'medium'
+          : 'consolidate';
+    candidateFocusTags.push({
+      tag: stat.tag,
+      priority,
+      reason: bottleneckReasonByPrereq.get(stat.tag) ?? stat.priorityReason,
+      masteryScore: stat.masteryScore,
+      accuracyPct: accPct,
+      speedRatio: stat.speedRatio,
+    });
+  }
+
+  if (candidateFocusTags.length < 3) {
+    for (const w of currentPlan.weights) {
+      if (candidateFocusTags.length >= 3) break;
+      if (addedTags.has(w.tag)) continue;
+      addedTags.add(w.tag);
+      const stat = tagStatMap.get(w.tag);
+      candidateFocusTags.push({
+        tag: w.tag,
+        priority: candidateFocusTags.length === 0 ? 'high' : 'medium',
+        reason: stat
+          ? stat.priorityReason
+          : `当前训练阶段重点题型（配比 ${Math.round(w.weight * 100)}%）`,
+        masteryScore: stat?.masteryScore ?? 0,
+        accuracyPct: stat ? Math.round(stat.accuracy * 100) : 0,
+        speedRatio: stat?.speedRatio ?? 1,
+      });
+    }
+  }
+
+  return {
+    levelMastery,
+    prerequisiteBottlenecks,
+    zpdFrontier: {
+      focusLevel,
+      stretchLevel,
+      stretchTags,
+      readyForAdvance,
+    },
+    baselineWeights,
+    normalizedSpeedTrend: {
+      earlierSpeedRatio: multiReview.earlierSpeedRatio,
+      recentSpeedRatio: multiReview.recentSpeedRatio,
+      normalizedSpeedDeltaPct: multiReview.normalizedSpeedDeltaPct,
+    },
+    candidateFocusTags,
+  };
+}
+
+export function computeRecommendedFocusTags(
+  sessions: SessionRecord[],
+  currentPlan: AIStagePlan,
+  latestDiagnosis?: AIDiagnosisResult | null,
+  coachRecommendations?: CoachRecommendationState | null
+): {
+  source: 'ai_coach' | 'ai_diagnosis' | 'algorithm';
+  summary?: string;
+  updatedAt?: number;
+  items: CoachTagRecommendation[];
+} {
+  if (coachRecommendations && coachRecommendations.items.length > 0) {
+    return {
+      source: 'ai_coach',
+      summary: coachRecommendations.summary,
+      updatedAt: coachRecommendations.updatedAt,
+      items: coachRecommendations.items.slice(0, 4).map((item) => ({
+        ...item,
+        source: 'ai_coach',
+      })),
+    };
+  }
+
+  if (
+    latestDiagnosis?.recommended_focus_tags &&
+    latestDiagnosis.recommended_focus_tags.length > 0
+  ) {
+    return {
+      source: 'ai_diagnosis',
+      summary: latestDiagnosis.diagnosis_summary,
+      updatedAt: latestDiagnosis.createdAt,
+      items: latestDiagnosis.recommended_focus_tags.slice(0, 4).map((item) => ({
+        ...item,
+        source: 'ai_diagnosis',
+      })),
+    };
+  }
+
+  const allRecords = flattenAttempts(sessions);
+  const tagStatMap = new Map(
+    computeTagStats(allRecords).map((t) => [t.tag, t])
+  );
+
+  if (
+    latestDiagnosis?.next_stage?.weights &&
+    latestDiagnosis.next_stage.weights.length > 0
+  ) {
+    const sortedWeights = [...latestDiagnosis.next_stage.weights]
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, 3);
+    return {
+      source: 'ai_diagnosis',
+      summary: latestDiagnosis.diagnosis_summary,
+      updatedAt: latestDiagnosis.createdAt,
+      items: sortedWeights.map((w, idx) => {
+        const stat = tagStatMap.get(w.tag);
+        return {
+          tag: w.tag,
+          priority:
+            idx === 0 ? 'high' : idx === 1 ? 'medium' : 'consolidate',
+          reason:
+            stat?.priorityReason ??
+            `AI 阶段计划重点题型（配比 ${Math.round(w.weight * 100)}%）`,
+          source: 'ai_diagnosis',
+        };
+      }),
+    };
+  }
+
+  const baseline = computeDiagnosticBaseline(sessions, currentPlan);
+  return {
+    source: 'algorithm',
+    items: baseline.candidateFocusTags.slice(0, 3).map((c) => ({
+      tag: c.tag,
+      priority: c.priority,
+      reason: c.reason,
+      source: 'algorithm',
+    })),
+  };
+}
+
 export function buildDiagnosisPayload(
   sessions: SessionRecord[],
   currentPlan: AIStagePlan
@@ -806,13 +1410,15 @@ export function buildDiagnosisPayload(
   const records = flattenAttempts(recentSessions);
   const tagStats = computeTagStats(records);
   const multiReview = computeMultiSessionReview(sessions);
+  const baseline = computeDiagnosticBaseline(sessions, currentPlan);
 
   const mistakes = records
     .filter((r) => !r.isCorrect)
     .slice(-15)
     .map((m) => {
       const pattern =
-        m.errorPattern ?? classifyErrorPattern(m.userInput, m.correctAnswer);
+        m.errorPattern ??
+        classifyErrorPattern(m.userInput, m.correctAnswer, m.expression);
       return {
         expression: m.expression,
         userInput: m.userInput || '(未作答)',
@@ -879,7 +1485,10 @@ export function buildDiagnosisPayload(
   const overallAvgMs =
     totalAttempts > 0
       ? Math.round(
-          records.reduce((acc, r) => acc + r.durationMs, 0) / totalAttempts
+          records.reduce(
+            (acc, r) => acc + getWinsorizedDurationMs(r.durationMs, r.primaryTag),
+            0
+          ) / totalAttempts
         )
       : 0;
 
@@ -899,6 +1508,9 @@ export function buildDiagnosisPayload(
       earlierAvgMs: multiReview.earlierAvgMs,
       recentAvgMs: multiReview.recentAvgMs,
       speedDeltaMs: multiReview.speedDeltaMs,
+      earlierSpeedRatio: multiReview.earlierSpeedRatio,
+      recentSpeedRatio: multiReview.recentSpeedRatio,
+      normalizedSpeedDeltaPct: multiReview.normalizedSpeedDeltaPct,
       p50Ms: multiReview.p50Ms,
       p90Ms: multiReview.p90Ms,
       stabilityRatio: multiReview.stabilityRatio,
@@ -926,9 +1538,25 @@ export function buildDiagnosisPayload(
       recent_accuracy: Number(t.recentAccuracy.toFixed(3)),
       avg_ms: t.avgMs,
       p50_ms: t.p50Ms,
+      expected_ms: t.expectedMs,
+      speed_ratio: t.speedRatio,
+      stability_ratio: t.stabilityRatio,
+      mastery_score: t.masteryScore,
+      confidence: t.confidence,
       hesitation_rate: Number(t.hesitationRate.toFixed(2)),
+      dominant_error: t.dominantErrorPattern
+        ? ERROR_PATTERN_LABELS[t.dominantErrorPattern]
+        : undefined,
       trend: t.trend,
     })),
+    algorithmic_baseline: {
+      level_mastery: baseline.levelMastery.filter((l) => l.total > 0),
+      prerequisite_bottlenecks: baseline.prerequisiteBottlenecks,
+      zpd_frontier: baseline.zpdFrontier,
+      normalized_speed_trend: baseline.normalizedSpeedTrend,
+      candidate_focus_tags: baseline.candidateFocusTags,
+      suggested_weights: baseline.baselineWeights,
+    },
     typical_mistakes: mistakes,
     self_corrected_examples: selfCorrectedExamples,
     slowest_correct: slowCorrect,

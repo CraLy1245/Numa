@@ -144,6 +144,22 @@ export interface FetchedModelInfo {
   supportsThinking?: boolean;
 }
 
+export interface CoachTagRecommendation {
+  tag: TagId;
+  priority: 'high' | 'medium' | 'consolidate';
+  reason: string;
+  source?: 'ai_coach' | 'ai_diagnosis' | 'algorithm';
+}
+
+export interface CoachRecommendationState {
+  updatedAt: number;
+  providerName?: string;
+  model?: string;
+  resolvedModel?: string;
+  summary?: string;
+  items: CoachTagRecommendation[];
+}
+
 export interface AIDiagnosisResult {
   id: string;
   createdAt: number;
@@ -151,6 +167,7 @@ export interface AIDiagnosisResult {
   habit_analysis?: string;
   multi_session_review?: string;
   tips: string[];
+  recommended_focus_tags?: CoachTagRecommendation[];
   next_stage: AIStagePlan;
   providerName: string;
   model: string;
@@ -261,6 +278,7 @@ export interface NumaState {
   currentPlan: AIStagePlan;
   diagnoses: AIDiagnosisResult[];
   lessons?: AITechniqueLesson[];
+  coachRecommendations?: CoachRecommendationState;
   placementCompleted: boolean;
   estimatedLevel: LevelId;
   resolvedReviewMap: Record<string, number>;
