@@ -278,3 +278,7 @@ export interface NumaBackupPayload {
 }
 
 export type TabId = 'train' | 'plan' | 'stats' | 'settings';
+
+export type PlanSubTab = 'stage' | 'diagnosis' | 'coach';
+
+export type SettingsSubTab = 'general' | 'ai' | 'network' | 'data';

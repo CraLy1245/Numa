@@ -5,9 +5,11 @@ import type {
   CoachMessage,
   LevelId,
   NumaState,
+  PlanSubTab,
   ProviderConfig,
   ProviderPresetId,
   SessionRecord,
+  SettingsSubTab,
   TabId,
   TagId,
   ThinkingMode,
@@ -57,12 +59,16 @@ import { PlanView } from './components/PlanView';
 import { StatsView } from './components/StatsView';
 import { SettingsView } from './components/SettingsView';
 
+const TAB_ORDER: TabId[] = ['train', 'plan', 'stats', 'settings'];
+
 export default function App() {
   const [state, setState] = useState<NumaState>(() => loadNumaState());
   const hadLocalAtBootRef = useRef(hasLocalStorageState());
   const [storageReady, setStorageReady] = useState(() => hadLocalAtBootRef.current);
   const [activeTab, setActiveTab] = useState<TabId>('train');
-  const [planSubTab, setPlanSubTab] = useState<'diagnosis' | 'coach'>('diagnosis');
+  const prevTabRef = useRef<TabId>('train');
+  const [planSubTab, setPlanSubTab] = useState<PlanSubTab>('stage');
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('general');
   const [coachSelectedTag, setCoachSelectedTag] =
     useState<TagId>('sub_100_borrow');
   const [coachLoading, setCoachLoading] = useState(false);
@@ -160,10 +166,18 @@ export default function App() {
     }
   }, [state, storageReady]);
 
-  // Native mobile behavior: always start at the top when switching tabs or drill screens
+  const activeTabIndex = TAB_ORDER.indexOf(activeTab);
+  const prevTabIndex = TAB_ORDER.indexOf(prevTabRef.current);
+  const tabAnimClass =
+    activeTabIndex === prevTabIndex
+      ? 'numa-view-in'
+      : activeTabIndex > prevTabIndex
+        ? 'numa-page-forward'
+        : 'numa-page-backward';
+
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  }, [activeTab, activeDrill]);
+    prevTabRef.current = activeTab;
+  }, [activeTab]);
 
   const todayProgress = useMemo(
     () => computeTodayProgress(state.sessions, state.currentPlan),
@@ -491,6 +505,14 @@ export default function App() {
     }
   }, []);
 
+  const handleOpenSettings = useCallback(
+    (subTab: SettingsSubTab = 'general') => {
+      setSettingsSubTab(subTab);
+      setActiveTab('settings');
+    },
+    []
+  );
+
   const handleOpenCoachForTag = useCallback((tag: TagId) => {
     saveActiveDrillDraft(null);
     setActiveDrill(null);
@@ -641,10 +663,15 @@ export default function App() {
     }));
   }, []);
 
+  const ambientAccent =
+    activeTab === 'plan' && todayProgress.isStageGoalMet
+      ? 'goal-met'
+      : activeTab;
+
   return (
-    <div className="min-h-dvh w-full bg-[#F4F4F5] dark:bg-[#09090B]">
+    <div className="h-dvh w-full bg-[#EFEFF2] dark:bg-[#050507] overflow-hidden">
       {/* Mobile Portrait App Shell (max-w-md centered on desktop) */}
-      <div className="max-w-md mx-auto min-h-dvh bg-[#FAFAFA] dark:bg-[#000000] sm:border-x sm:border-[#EAEAEA] sm:dark:border-[#27272A] relative">
+      <div className="max-w-md mx-auto h-dvh bg-[#F8F9FB] dark:bg-[#000000] sm:border-x sm:border-[#E4E4E7] sm:dark:border-[#1E1E22] relative flex flex-col overflow-hidden">
         {activeDrill ? (
           <DrillSession
             config={activeDrill}
@@ -670,147 +697,174 @@ export default function App() {
           />
         ) : (
           <>
-            <main className="min-h-dvh">
-              {activeTab !== 'plan' &&
-                (diagnosisLoading || diagnosisNotice || diagnosisError) && (
-                  <div className="px-5 pt-[max(0.75rem,env(safe-area-inset-top))] -mb-2">
-                    <div className="rounded-xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#0B0B0D] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs numa-pop-in">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {diagnosisLoading ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2563EB] shrink-0" />
-                        ) : diagnosisError ? (
-                          <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                        ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                        )}
-                        <span className="truncate text-[#09090B] dark:text-[#FAFAFA]">
-                          {diagnosisLoading
-                            ? '后台正在运行 AI 深度诊断...'
-                            : diagnosisError ?? diagnosisNotice}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
+            {/* Ambient Zenith Light Layer */}
+            <div
+              aria-hidden="true"
+              className="numa-ambient-layer"
+              data-accent={ambientAccent}
+            />
+
+            {activeTab !== 'plan' &&
+              (diagnosisLoading || diagnosisNotice || diagnosisError) && (
+                <div className="shrink-0 relative z-20 px-5 pt-[max(0.65rem,env(safe-area-inset-top))] -mb-1">
+                  <div className="numa-surface rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-xs numa-pop-in">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {diagnosisLoading ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2563EB] shrink-0" />
+                      ) : diagnosisError ? (
+                        <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      )}
+                      <span className="truncate text-[#09090B] dark:text-[#FAFAFA]">
+                        {diagnosisLoading
+                          ? '后台正在运行 AI 深度诊断...'
+                          : diagnosisError ?? diagnosisNotice}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPlanSubTab('diagnosis');
+                          setActiveTab('plan');
+                        }}
+                        className="px-2 py-1 rounded-md bg-[#F4F4F5] dark:bg-[#1C1C20] font-medium text-[#2563EB] dark:text-[#60A5FA]"
+                      >
+                        查看
+                      </button>
+                      {!diagnosisLoading && (
                         <button
                           type="button"
                           onClick={() => {
-                            setPlanSubTab('diagnosis');
-                            setActiveTab('plan');
+                            setDiagnosisError(null);
+                            setDiagnosisNotice(null);
                           }}
-                          className="px-2 py-1 rounded-md bg-[#F4F4F5] dark:bg-[#1C1C20] font-medium text-[#2563EB] dark:text-[#60A5FA]"
+                          className="text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
                         >
-                          查看
+                          关闭
                         </button>
-                        {!diagnosisLoading && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDiagnosisError(null);
-                              setDiagnosisNotice(null);
-                            }}
-                            className="text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
-                          >
-                            关闭
-                          </button>
-                        )}
-                      </div>
+                      )}
                     </div>
                   </div>
+                </div>
+              )}
+
+            <main className="relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div
+                key={activeTab}
+                className={`flex-1 min-h-0 flex flex-col ${tabAnimClass}`}
+              >
+                {activeTab === 'train' && (
+                  <TrainView
+                    theme={state.settings.theme}
+                    defaultQuestionCount={state.settings.defaultQuestionCount}
+                    placementCompleted={state.placementCompleted}
+                    estimatedLevel={state.estimatedLevel}
+                    currentPlan={state.currentPlan}
+                    todayProgress={todayProgress}
+                    reviewQueue={reviewQueue}
+                    hasAnyHistory={state.sessions.length > 0}
+                    onToggleTheme={() =>
+                      updateSettings({
+                        theme:
+                          state.settings.theme === 'dark' ? 'light' : 'dark',
+                      })
+                    }
+                    onSetQuestionCount={(defaultQuestionCount) =>
+                      updateSettings({ defaultQuestionCount })
+                    }
+                    onStartPlacement={handleStartPlacement}
+                    onStartPlanDrill={handleStartPlanDrill}
+                    onStartReviewDrill={handleStartReviewDrill}
+                    onStartLevelDrill={handleStartLevelDrill}
+                  />
                 )}
 
-              {activeTab === 'train' && (
-                <TrainView
-                  theme={state.settings.theme}
-                  defaultQuestionCount={state.settings.defaultQuestionCount}
-                  placementCompleted={state.placementCompleted}
-                  estimatedLevel={state.estimatedLevel}
-                  currentPlan={state.currentPlan}
-                  todayProgress={todayProgress}
-                  reviewQueue={reviewQueue}
-                  hasAnyHistory={state.sessions.length > 0}
-                  onToggleTheme={() =>
-                    updateSettings({
-                      theme:
-                        state.settings.theme === 'dark' ? 'light' : 'dark',
-                    })
-                  }
-                  onSetQuestionCount={(defaultQuestionCount) =>
-                    updateSettings({ defaultQuestionCount })
-                  }
-                  onStartPlacement={handleStartPlacement}
-                  onStartPlanDrill={handleStartPlanDrill}
-                  onStartReviewDrill={handleStartReviewDrill}
-                  onStartLevelDrill={handleStartLevelDrill}
-                />
-              )}
+                {activeTab === 'plan' && (
+                  <PlanView
+                    currentPlan={state.currentPlan}
+                    diagnoses={state.diagnoses}
+                    sessions={state.sessions}
+                    aiConfig={state.aiConfig}
+                    todayProgress={todayProgress}
+                    diagnosisLoading={diagnosisLoading}
+                    diagnosisError={diagnosisError}
+                    diagnosisNotice={diagnosisNotice}
+                    verifyingModel={verifyingModel}
+                    activeSubTab={planSubTab}
+                    onChangeSubTab={setPlanSubTab}
+                    coachSelectedTag={coachSelectedTag}
+                    onSelectCoachTag={setCoachSelectedTag}
+                    lessons={state.lessons ?? []}
+                    coachLoading={coachLoading}
+                    coachReplying={coachReplying}
+                    coachError={coachError}
+                    onGenerateLesson={handleGenerateLesson}
+                    onSendCoachFollowUp={handleCoachFollowUp}
+                    onStartTagDrill={(tag, count) =>
+                      handleStartWeakTagsDrill([tag], count)
+                    }
+                    onStartPlacement={handleStartPlacement}
+                    onStartPlanDrill={handleStartPlanDrill}
+                    onRunDiagnosis={handleRunDiagnosis}
+                    onVerifyCurrentModel={handleVerifyCurrentModel}
+                    onDismissNotice={() => {
+                      setDiagnosisNotice(null);
+                      setDiagnosisError(null);
+                    }}
+                    onChangeThinkingMode={handleChangeThinkingMode}
+                    onOpenSettings={() => handleOpenSettings('ai')}
+                  />
+                )}
 
-              {activeTab === 'plan' && (
-                <PlanView
-                  currentPlan={state.currentPlan}
-                  diagnoses={state.diagnoses}
-                  sessions={state.sessions}
-                  aiConfig={state.aiConfig}
-                  todayProgress={todayProgress}
-                  diagnosisLoading={diagnosisLoading}
-                  diagnosisError={diagnosisError}
-                  diagnosisNotice={diagnosisNotice}
-                  verifyingModel={verifyingModel}
-                  activeSubTab={planSubTab}
-                  onChangeSubTab={setPlanSubTab}
-                  coachSelectedTag={coachSelectedTag}
-                  onSelectCoachTag={setCoachSelectedTag}
-                  lessons={state.lessons ?? []}
-                  coachLoading={coachLoading}
-                  coachReplying={coachReplying}
-                  coachError={coachError}
-                  onGenerateLesson={handleGenerateLesson}
-                  onSendCoachFollowUp={handleCoachFollowUp}
-                  onStartTagDrill={(tag, count) =>
-                    handleStartWeakTagsDrill([tag], count)
-                  }
-                  onStartPlacement={handleStartPlacement}
-                  onStartPlanDrill={handleStartPlanDrill}
-                  onRunDiagnosis={handleRunDiagnosis}
-                  onVerifyCurrentModel={handleVerifyCurrentModel}
-                  onDismissNotice={() => {
-                    setDiagnosisNotice(null);
-                    setDiagnosisError(null);
-                  }}
-                  onChangeThinkingMode={handleChangeThinkingMode}
-                  onOpenSettings={() => setActiveTab('settings')}
-                />
-              )}
+                {activeTab === 'stats' && (
+                  <StatsView
+                    sessions={state.sessions}
+                    estimatedLevel={state.estimatedLevel}
+                    theme={state.settings.theme}
+                    reviewQueue={reviewQueue}
+                    onStartPlacement={handleStartPlacement}
+                    onStartReviewDrill={handleStartReviewDrill}
+                    onStartWeakTagsDrill={handleStartWeakTagsDrill}
+                    onOpenCoachForTag={handleOpenCoachForTag}
+                    onLoadDemoData={handleLoadDemoData}
+                  />
+                )}
 
-              {activeTab === 'stats' && (
-                <StatsView
-                  sessions={state.sessions}
-                  estimatedLevel={state.estimatedLevel}
-                  theme={state.settings.theme}
-                  reviewQueue={reviewQueue}
-                  onStartPlacement={handleStartPlacement}
-                  onStartReviewDrill={handleStartReviewDrill}
-                  onStartWeakTagsDrill={handleStartWeakTagsDrill}
-                  onOpenCoachForTag={handleOpenCoachForTag}
-                  onLoadDemoData={handleLoadDemoData}
-                />
-              )}
-
-              {activeTab === 'settings' && (
-                <SettingsView
-                  settings={state.settings}
-                  aiConfig={state.aiConfig}
-                  sessionCount={state.sessions.length}
-                  onUpdateSettings={updateSettings}
-                  onSelectProvider={handleSelectProvider}
-                  onUpdateProviderConfig={handleUpdateProviderConfig}
-                  onExportBackup={handleExportBackup}
-                  onImportBackup={handleImportBackup}
-                  onResetAllData={handleResetAllData}
-                  onFactoryReset={handleFactoryReset}
-                />
-              )}
+                {activeTab === 'settings' && (
+                  <SettingsView
+                    settings={state.settings}
+                    aiConfig={state.aiConfig}
+                    sessionCount={state.sessions.length}
+                    activeSubTab={settingsSubTab}
+                    onChangeSubTab={setSettingsSubTab}
+                    onUpdateSettings={updateSettings}
+                    onSelectProvider={handleSelectProvider}
+                    onUpdateProviderConfig={handleUpdateProviderConfig}
+                    onExportBackup={handleExportBackup}
+                    onImportBackup={handleImportBackup}
+                    onResetAllData={handleResetAllData}
+                    onFactoryReset={handleFactoryReset}
+                  />
+                )}
+              </div>
             </main>
 
-            <BottomNav activeTab={activeTab} onChange={setActiveTab} />
+            <BottomNav
+              activeTab={activeTab}
+              onChange={setActiveTab}
+              planDot={
+                diagnosisLoading
+                  ? 'loading'
+                  : diagnosisError
+                    ? 'error'
+                    : diagnosisNotice
+                      ? 'ready'
+                      : null
+              }
+              statsReviewCount={reviewQueue.length}
+            />
           </>
         )}
       </div>

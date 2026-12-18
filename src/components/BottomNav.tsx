@@ -4,6 +4,8 @@ import type { TabId } from '../types/numa';
 interface BottomNavProps {
   activeTab: TabId;
   onChange: (tab: TabId) => void;
+  planDot?: 'loading' | 'ready' | 'error' | null;
+  statsReviewCount?: number;
 }
 
 const TABS: { id: TabId; label: string; icon: typeof Zap }[] = [
@@ -13,13 +15,37 @@ const TABS: { id: TabId; label: string; icon: typeof Zap }[] = [
   { id: 'settings', label: '设置', icon: Settings },
 ];
 
-export function BottomNav({ activeTab, onChange }: BottomNavProps) {
+export function BottomNav({
+  activeTab,
+  onChange,
+  planDot = null,
+  statsReviewCount = 0,
+}: BottomNavProps) {
+  const activeIndex = Math.max(
+    0,
+    TABS.findIndex((t) => t.id === activeTab)
+  );
+
   return (
     <nav
       aria-label="主导航"
-      className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md z-40 bg-[#FAFAFA]/92 dark:bg-[#000000]/92 backdrop-blur-md border-t border-[#EAEAEA] dark:border-[#27272A] pb-safe"
+      className="shrink-0 relative z-30 w-full numa-nav-dock pb-safe"
     >
-      <div className="grid grid-cols-4 h-15 px-2">
+      <div className="relative grid grid-cols-4 h-[60px] mx-2">
+        {/* Sliding optical capsule & top cobalt micro-beam */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-0 flex flex-col items-center justify-center"
+          style={{
+            width: '25%',
+            transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
+            transition: 'transform 300ms var(--ease-out-expo)',
+          }}
+        >
+          <span className="numa-nav-beam absolute top-0" />
+          <div className="w-[76%] h-[46px] rounded-xl bg-[#09090B]/[0.055] dark:bg-white/[0.085] border border-black/[0.04] dark:border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]" />
+        </div>
+
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -29,19 +55,46 @@ export function BottomNav({ activeTab, onChange }: BottomNavProps) {
               type="button"
               onClick={() => onChange(tab.id)}
               aria-current={isActive ? 'page' : undefined}
-              className="flex items-center justify-center min-h-[48px] group focus-visible:outline-none"
+              className="relative z-10 flex flex-col items-center justify-center min-h-[48px] group focus-visible:outline-none"
             >
               <span
-                className={`flex flex-col items-center justify-center gap-1 px-4 py-1.5 rounded-xl transition-[background-color,color,transform] duration-200 ease-out group-active:scale-[0.95] ${
+                className={`flex flex-col items-center justify-center gap-1 transition-[color,transform] duration-150 ease-out group-active:scale-[0.93] ${
                   isActive
-                    ? 'bg-[#EAEAEA]/70 dark:bg-[#1C1C20] text-[#09090B] dark:text-[#FAFAFA]'
-                    : 'text-[#A1A1AA] dark:text-[#71717A] group-hover:text-[#52525B] dark:group-hover:text-[#A1A1AA]'
+                    ? 'text-[#09090B] dark:text-[#FAFAFA]'
+                    : 'text-[#8E8E98] dark:text-[#71717A] group-hover:text-[#3F3F46] dark:group-hover:text-[#A1A1AA]'
                 }`}
               >
-                <Icon
-                  className="w-[19px] h-[19px]"
-                  strokeWidth={isActive ? 2.2 : 1.75}
-                />
+                <span className="relative inline-flex items-center justify-center">
+                  <Icon
+                    className={`w-[18px] h-[18px] transition-colors duration-150 ${
+                      isActive ? 'text-[#2563EB] dark:text-[#60A5FA]' : ''
+                    }`}
+                    strokeWidth={isActive ? 2.2 : 1.75}
+                  />
+
+                  {tab.id === 'plan' && planDot && (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full ring-2 ring-white dark:ring-[#07070A] ${
+                        planDot === 'loading'
+                          ? 'bg-[#2563EB] dark:bg-[#60A5FA] animate-pulse'
+                          : planDot === 'error'
+                            ? 'bg-rose-500'
+                            : 'bg-emerald-500'
+                      }`}
+                    />
+                  )}
+
+                  {tab.id === 'stats' && statsReviewCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-1 -right-2.5 px-1 min-w-[14px] h-[14px] rounded-full bg-rose-500 text-white text-[9px] font-num font-semibold leading-none inline-flex items-center justify-center ring-2 ring-white dark:ring-[#07070A]"
+                    >
+                      {statsReviewCount > 99 ? '99+' : statsReviewCount}
+                    </span>
+                  )}
+                </span>
+
                 <span className="text-[11px] font-medium leading-none whitespace-nowrap">
                   {tab.label}
                 </span>

@@ -22,14 +22,14 @@ export function NumericKeypad({
   hasValue,
 }: NumericKeypadProps) {
   const numBtnClass =
-    'h-14 rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-white dark:bg-[#111113] text-[#09090B] dark:text-[#FAFAFA] text-2xl font-medium font-num tabular-nums flex items-center justify-center select-none touch-manipulation transition-[transform,background-color,border-color] duration-100 ease-out active:scale-[0.97] active:bg-[#F4F4F5] dark:active:bg-[#1C1C20] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40';
+    'numa-keycap h-14 rounded-2xl text-[#09090B] dark:text-[#FAFAFA] text-2xl font-medium font-num tabular-nums flex items-center justify-center select-none touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40';
 
   const utilBtnClass =
-    'h-14 rounded-2xl border border-[#EAEAEA] dark:border-[#27272A] bg-[#F4F4F5] dark:bg-[#18181B] text-[#3F3F46] dark:text-[#D4D4D8] text-base font-medium flex items-center justify-center select-none touch-manipulation transition-[transform,background-color,border-color] duration-100 ease-out active:scale-[0.97] active:bg-[#EAEAEA] dark:active:bg-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40';
+    'numa-keycap-util h-14 rounded-2xl text-[#3F3F46] dark:text-[#D4D4D8] text-base font-medium flex items-center justify-center select-none touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40';
 
   return (
     <div
-      className="w-full px-3 pt-2 pb-safe bg-[#FAFAFA] dark:bg-[#000000] border-t border-[#EAEAEA] dark:border-[#27272A]"
+      className="w-full px-3 pt-2 pb-safe bg-[#F8F9FB]/95 dark:bg-[#000000] border-t border-[#E4E4E7] dark:border-white/[0.08]"
       role="group"
       aria-label="自定义数字键盘"
     >
@@ -142,10 +142,10 @@ export function NumericKeypad({
           type="button"
           disabled={disabled}
           onClick={onConfirm}
-          className={`row-span-2 rounded-2xl font-semibold text-base flex flex-col items-center justify-center gap-1 select-none touch-manipulation transition-[transform,background-color,border-color,color] duration-100 ease-out active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40 ${
+          className={`row-span-2 rounded-2xl font-semibold text-base flex flex-col items-center justify-center gap-1 select-none touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40 ${
             autoJudge && !hasValue
-              ? 'border border-[#EAEAEA] dark:border-[#27272A] bg-[#F4F4F5] dark:bg-[#18181B] text-[#52525B] dark:text-[#A1A1AA]'
-              : 'bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B]'
+              ? 'numa-keycap-util text-[#52525B] dark:text-[#A1A1AA]'
+              : 'numa-btn-primary bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B]'
           }`}
           aria-label={autoJudge && !hasValue ? '跳过本题' : '确认提交'}
         >
