@@ -167,6 +167,7 @@ export interface AIDiagnosisResult {
   createdAt: number;
   scope?: DiagnosisScope;
   sourceSessionId?: string;
+  sourceSessionIds?: string[];
   diagnosis_summary: string;
   habit_analysis?: string;
   multi_session_review?: string;
@@ -281,6 +282,12 @@ export interface AppSettings {
   networkProxy?: NetworkProxySettings;
 }
 
+export interface DailyCheckinRecord {
+  dateKey: string; // Local YYYY-MM-DD
+  checkedInAt: number;
+  note?: string;
+}
+
 export interface NumaState {
   settings: AppSettings;
   aiConfig: AIConfig;
@@ -292,6 +299,7 @@ export interface NumaState {
   placementCompleted: boolean;
   estimatedLevel: LevelId;
   resolvedReviewMap: Record<string, number>;
+  checkins?: Record<string, DailyCheckinRecord>;
 }
 
 export interface NumaBackupPayload {
@@ -305,7 +313,7 @@ export interface NumaBackupPayload {
   };
 }
 
-export type TabId = 'train' | 'plan' | 'stats' | 'settings';
+export type TabId = 'train' | 'checkin' | 'plan' | 'stats' | 'settings';
 
 export type PlanSubTab = 'stage' | 'diagnosis' | 'coach';
 

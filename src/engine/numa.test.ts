@@ -38,13 +38,16 @@ import {
   resolveEffectiveThinkingMode,
   resolveMaxOutputTokens,
   resolveTaskThinkingMode,
+  resolveThinkingTimeoutMs,
   setActiveNetworkProxy,
   stripThinkingTags,
 } from './aiService';
 import {
   buildCompressedDiagnosisPayload,
+  buildMonthlyCalendar,
   buildReviewQuestions,
   classifyErrorPattern,
+  computeCheckinSummary,
   computeDailyTrends,
   computeDiagnosticBaseline,
   computeDiagnosisEligibility,
@@ -57,7 +60,10 @@ import {
   extractReviewQueue,
   formatInputPathTrace,
   getWinsorizedDurationMs,
+  selectPendingIncrementalSessions,
+  selectSessionsForOverwriteSingle,
   TAG_EXPECTED_MS,
+  toLocalDateKey,
 } from './analytics';
 import {
   buildSampleDemoData,
@@ -514,9 +520,14 @@ test('getThinkingOptionsForModel and resolveEffectiveThinkingMode adapt tiers dy
     resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'chat'),
     'off'
   );
+  // Explicit user thinking selections MUST NEVER be downgraded across tasks
   assert.equal(
     resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'high', '', 'lesson'),
-    'low'
+    'high'
+  );
+  assert.equal(
+    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'high', '', 'diagnosis_single'),
+    'high'
   );
   assert.equal(
     resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'diagnosis'),
@@ -538,12 +549,14 @@ test('getThinkingOptionsForModel and resolveEffectiveThinkingMode adapt tiers dy
     describeThinkingBehavior('deepseek', 'deepseek-flash', 'auto').badge,
     '默认 · 省流关闭'
   );
-  assert.equal(resolveMaxOutputTokens('test', 'off', false), 32);
-  assert.equal(resolveMaxOutputTokens('recommend', 'off', false), 512);
-  assert.equal(resolveMaxOutputTokens('lesson', 'off', false), 768);
-  assert.equal(resolveMaxOutputTokens('diagnosis_single', 'off', false), 1100);
-  assert.equal(resolveMaxOutputTokens('diagnosis_summary', 'off', false), 1400);
-  assert.equal(resolveMaxOutputTokens('diagnosis_single', 'low', true), 2048);
+  assert.equal(resolveMaxOutputTokens('test', 'off', false), 64);
+  assert.equal(resolveMaxOutputTokens('recommend', 'off', false), 768);
+  assert.equal(resolveMaxOutputTokens('lesson', 'off', false), 1400);
+  assert.equal(resolveMaxOutputTokens('diagnosis_single', 'off', false), 1600);
+  assert.equal(resolveMaxOutputTokens('diagnosis_summary', 'off', false), 2000);
+  assert.equal(resolveMaxOutputTokens('diagnosis_single', 'low', true), 1600 + 2048);
+  assert.equal(resolveMaxOutputTokens('diagnosis_single', 'high', true, 16384), 1600 + 16384);
+  assert.equal(resolveMaxOutputTokens('diagnosis_summary', 'max', true, 24576), 2000 + 24576);
 
   const g25FlashOpts = getThinkingOptionsForModel(
     'gemini',
@@ -1365,3 +1378,237 @@ test('computeDiagnosisEligibility tracks single vs summary diagnosis scopes inde
   assert.equal(summaryStillPending.canGenerateNew, true);
   assert.equal(summaryStillPending.reason, 'first_diagnosis');
 });
+
+test('accumulated incremental analysis batches all pending sessions until user triggers analysis', () => {
+  const demo = buildSampleDemoData();
+  const baseSession = demo.sessions[0];
+  const s1 = { ...baseSession, id: 'sess_a', startedAt: 1000, finishedAt: 2000 };
+  const s2 = { ...baseSession, id: 'sess_b', startedAt: 3000, finishedAt: 4000 };
+  const s3 = { ...baseSession, id: 'sess_c', startedAt: 5000, finishedAt: 6000 };
+  const s4 = { ...baseSession, id: 'sess_d', startedAt: 7000, finishedAt: 8000 };
+  const baseDiag = demo.diagnoses[0];
+
+  // Before any incremental analysis, all 3 completed sessions accumulate together
+  const pending3 = selectPendingIncrementalSessions([s1, s2, s3], []);
+  assert.deepEqual(
+    pending3.map((s) => s.id),
+    ['sess_a', 'sess_b', 'sess_c']
+  );
+
+  const elig3 = computeDiagnosisEligibility([s1, s2, s3], [], 'single');
+  assert.equal(elig3.canGenerateNew, true);
+  assert.equal(elig3.newSessionsCount, 3);
+  assert.equal(elig3.newQuestionsCount, s1.totalQuestions + s2.totalQuestions + s3.totalQuestions);
+  assert.deepEqual(elig3.pendingSessionIds, ['sess_a', 'sess_b', 'sess_c']);
+
+  // Compressing the 3-session accumulated batch keeps all 3 sessions inside 'single' scope
+  const batchCompressed = buildCompressedDiagnosisPayload([s1, s2, s3], DEFAULT_PLAN, 'single', {
+    targetSessions: pending3,
+  });
+  assert.equal(batchCompressed.scope, 'single');
+  assert.equal(batchCompressed.sessionsAnalyzed, 3);
+  assert.deepEqual(batchCompressed.sessionIds, ['sess_a', 'sess_b', 'sess_c']);
+  assert.equal(
+    batchCompressed.totalQuestions,
+    s1.totalQuestions + s2.totalQuestions + s3.totalQuestions
+  );
+
+  // Estimate prompt tokens with diagnoses uses the accumulated pending batch
+  const batchEst = estimateDiagnosisPromptTokens([s1, s2, s3], DEFAULT_PLAN, 'single', []);
+  assert.equal(batchEst.sessionsAnalyzed, 3);
+
+  // Once user clicks Analyze and saves a diagnosis covering s1..s3, pending queue resets to 0
+  const diagBatch1 = {
+    ...baseDiag,
+    id: 'diag_batch_1',
+    scope: 'single' as const,
+    sourceSessionId: 'sess_c',
+    sourceSessionIds: ['sess_a', 'sess_b', 'sess_c'],
+    sourceSessionCount: 3,
+    sourceLastSessionAt: 6000,
+    createdAt: 6100,
+  };
+  const pendingAfter = selectPendingIncrementalSessions([s1, s2, s3], [diagBatch1]);
+  assert.equal(pendingAfter.length, 0);
+
+  const eligDone = computeDiagnosisEligibility([s1, s2, s3], [diagBatch1], 'single');
+  assert.equal(eligDone.canGenerateNew, false);
+  assert.equal(eligDone.canOverwrite, true);
+  assert.equal(eligDone.newSessionsCount, 0);
+
+  // Overwrite re-selects the exact 3 sessions covered by the latest diagnosis
+  const overwriteTargets = selectSessionsForOverwriteSingle([s1, s2, s3], [diagBatch1]);
+  assert.deepEqual(
+    overwriteTargets.map((s) => s.id),
+    ['sess_a', 'sess_b', 'sess_c']
+  );
+
+  // Completing a 4th session starts a brand-new accumulated batch containing only s4
+  const pendingNext = selectPendingIncrementalSessions([s1, s2, s3, s4], [diagBatch1]);
+  assert.deepEqual(
+    pendingNext.map((s) => s.id),
+    ['sess_d']
+  );
+  const eligNext = computeDiagnosisEligibility([s1, s2, s3, s4], [diagBatch1], 'single');
+  assert.equal(eligNext.canGenerateNew, true);
+  assert.equal(eligNext.newSessionsCount, 1);
+  assert.deepEqual(eligNext.pendingSessionIds, ['sess_d']);
+});
+
+test('thinking budget never silently downgrades and scales output tokens and timeouts appropriately', () => {
+  const tasks = [
+    'diagnosis_single',
+    'diagnosis_summary',
+    'diagnosis',
+    'lesson',
+    'recommend',
+    'chat',
+    'test',
+  ] as const;
+
+  for (const task of tasks) {
+    assert.equal(
+      resolveTaskThinkingMode(
+        'gemini',
+        'gemini-2.5-pro',
+        'max',
+        'https://generativelanguage.googleapis.com/v1beta',
+        task
+      ),
+      'max'
+    );
+    assert.equal(
+      resolveTaskThinkingMode(
+        'gemini',
+        'gemini-2.5-flash',
+        'high',
+        'https://generativelanguage.googleapis.com/v1beta',
+        task
+      ),
+      'high'
+    );
+    assert.equal(
+      resolveTaskThinkingMode('deepseek', 'deepseek-chat', 'high', '', task),
+      'high'
+    );
+    assert.equal(
+      resolveTaskThinkingMode('qwen', 'qwen3-max', 'medium', '', task),
+      'medium'
+    );
+  }
+
+  // Output token ceiling always exceeds explicit thinkingBudget + visible answer budget
+  const g25High = buildGeminiThinkingConfig('gemini-2.5-flash', 'high');
+  assert.equal(g25High?.thinkingBudget, 16384);
+  const highMaxTokens = resolveMaxOutputTokens(
+    'diagnosis_single',
+    'high',
+    true,
+    g25High?.thinkingBudget
+  );
+  assert.ok(highMaxTokens >= 16384 + 1600, `Expected >= 17984, got ${highMaxTokens}`);
+
+  const g25Max = buildGeminiThinkingConfig('gemini-2.5-pro', 'max');
+  assert.equal(g25Max?.thinkingBudget, 24576);
+  const maxTokens = resolveMaxOutputTokens(
+    'diagnosis_summary',
+    'max',
+    true,
+    g25Max?.thinkingBudget
+  );
+  assert.ok(maxTokens >= 24576 + 2000, `Expected >= 26576, got ${maxTokens}`);
+
+  // High / max tiers get generous timeouts so reasoning requests do not abort prematurely
+  assert.ok(resolveThinkingTimeoutMs('high', 90_000, false) >= 180_000);
+  assert.ok(resolveThinkingTimeoutMs('max', 90_000, false) >= 240_000);
+  assert.ok(resolveThinkingTimeoutMs('high', 25_000, true) >= 60_000);
+});
+
+test('daily practice check-in engine computes streaks, monthly calendar, and backup persistence accurately', () => {
+  const demo = buildSampleDemoData();
+  const baseSession = demo.sessions[0];
+
+  // Fix a reference date: 2026-05-15 14:00 local time
+  const makeTs = (year: number, month: number, day: number, hour = 10) =>
+    new Date(year, month - 1, day, hour, 0, 0, 0).getTime();
+  const nowTs = makeTs(2026, 5, 15, 14);
+
+  const day13 = {
+    ...baseSession,
+    id: 's_13',
+    startedAt: makeTs(2026, 5, 13, 9),
+    finishedAt: makeTs(2026, 5, 13, 9) + 60_000,
+    totalQuestions: 25,
+    correctCount: 23,
+    accuracy: 23 / 25,
+  };
+  const day14 = {
+    ...baseSession,
+    id: 's_14',
+    startedAt: makeTs(2026, 5, 14, 9),
+    finishedAt: makeTs(2026, 5, 14, 9) + 60_000,
+    totalQuestions: 20,
+    correctCount: 19,
+    accuracy: 19 / 20,
+  };
+  // Earlier historical 3-day streak on May 1-3
+  const day1 = { ...day14, id: 's_01', startedAt: makeTs(2026, 5, 1), finishedAt: makeTs(2026, 5, 1) + 60_000 };
+  const day2 = { ...day14, id: 's_02', startedAt: makeTs(2026, 5, 2), finishedAt: makeTs(2026, 5, 2) + 60_000 };
+  const day3 = { ...day14, id: 's_03', startedAt: makeTs(2026, 5, 3), finishedAt: makeTs(2026, 5, 3) + 60_000 };
+
+  // Today (May 15) has no session yet -> streak preserves yesterday's 2-day run (May 13-14), longest is 3 (May 1-3)
+  const summaryBeforeToday = computeCheckinSummary(
+    [day1, day2, day3, day13, day14],
+    {},
+    20,
+    nowTs
+  );
+  assert.equal(summaryBeforeToday.today.dateKey, '2026-05-15');
+  assert.equal(summaryBeforeToday.today.isCheckedIn, false);
+  assert.equal(summaryBeforeToday.currentStreak, 2);
+  assert.equal(summaryBeforeToday.longestStreak, 3);
+  assert.equal(summaryBeforeToday.totalCheckinDays, 5);
+  assert.equal(summaryBeforeToday.recent7Days.length, 7);
+
+  // Manual check-in on May 15 extends currentStreak to 3 and marks today checked in
+  const manualCheckins = {
+    '2026-05-15': {
+      dateKey: '2026-05-15',
+      checkedInAt: nowTs,
+      note: '坚持练习两位借位减法',
+    },
+  };
+  const summaryAfterCheckin = computeCheckinSummary(
+    [day1, day2, day3, day13, day14],
+    manualCheckins,
+    20,
+    nowTs
+  );
+  assert.equal(summaryAfterCheckin.today.isCheckedIn, true);
+  assert.equal(summaryAfterCheckin.today.status, 'checked_in');
+  assert.equal(summaryAfterCheckin.today.note, '坚持练习两位借位减法');
+  assert.equal(summaryAfterCheckin.currentStreak, 3);
+  assert.equal(summaryAfterCheckin.longestStreak, 3);
+  assert.equal(summaryAfterCheckin.totalCheckinDays, 6);
+
+  // Monthly calendar builds Monday-first grid covering May 2026 (May 1, 2026 is Friday -> 4 leading padding cells)
+  const todayKey = toLocalDateKey(nowTs);
+  assert.equal(todayKey, '2026-05-15');
+  const cells = buildMonthlyCalendar(2026, 4, summaryAfterCheckin.dayMap, todayKey, 20);
+  assert.equal(cells.length % 7, 0);
+  const inMonthCheckedCount = cells.filter(
+    (c) => c.inCurrentMonth && c.summary.isCheckedIn
+  ).length;
+  assert.equal(inMonthCheckedCount, 6);
+  const may15Cell = cells.find((c) => c.dateKey === '2026-05-15');
+  assert.ok(may15Cell?.isToday);
+  assert.equal(may15Cell?.summary.isCheckedIn, true);
+
+  // Check-ins round-trip cleanly through JSON backup export & restore
+  const initial = createInitialState();
+  const withCheckins = { ...initial, checkins: manualCheckins };
+  const backupJson = JSON.stringify(createBackupPayload(withCheckins));
+  const parsed = parseBackupPayload(backupJson, initial);
+  assert.equal(parsed.checkins?.['2026-05-15']?.note, '坚持练习两位借位减法');
+});
+

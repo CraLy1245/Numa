@@ -176,8 +176,14 @@ export function PlanView({
   );
 
   const tokenEstimate = useMemo(
-    () => estimateDiagnosisPromptTokens(sessions, currentPlan, diagnosisScope),
-    [sessions, currentPlan, diagnosisScope]
+    () =>
+      estimateDiagnosisPromptTokens(
+        sessions,
+        currentPlan,
+        diagnosisScope,
+        diagnoses
+      ),
+    [sessions, currentPlan, diagnosisScope, diagnoses]
   );
 
   const lastVerified = activeProviderCfg.lastVerified;
@@ -250,7 +256,12 @@ export function PlanView({
               label: 'AI 诊断',
               icon: Sparkles,
               dot: diagnosisLoading ? 'blue' : undefined,
-              badge: diagnoses.length > 0 ? diagnoses.length : undefined,
+              badge:
+                eligibility.scope === 'single' && eligibility.newSessionsCount > 0
+                  ? eligibility.newSessionsCount
+                  : diagnoses.length > 0
+                    ? diagnoses.length
+                    : undefined,
             },
             {
               id: 'coach',
@@ -465,7 +476,7 @@ export function PlanView({
                     预计输入 ~{tokenEstimate.estimatedInputTokens} tok
                     {sessions.length > 0
                       ? diagnosisScope === 'single'
-                        ? ` · 本组 ${tokenEstimate.totalQuestions} 题`
+                        ? ` · 累计 ${tokenEstimate.sessionsAnalyzed} 组 / ${tokenEstimate.totalQuestions} 题`
                         : ` · ${tokenEstimate.sessionsAnalyzed} 组压缩`
                       : ''}
                   </span>
@@ -476,13 +487,21 @@ export function PlanView({
                   value={diagnosisScope}
                   onChange={onChangeDiagnosisScope}
                   items={[
-                    { id: 'single', label: '单次分析', icon: Zap },
+                    {
+                      id: 'single',
+                      label: '累计分析',
+                      icon: Zap,
+                      badge:
+                        diagnosisScope === 'single' && eligibility.newSessionsCount > 0
+                          ? eligibility.newSessionsCount
+                          : undefined,
+                    },
                     { id: 'summary', label: '全部复盘', icon: Layers },
                   ]}
                 />
                 <p className="text-[11px] leading-relaxed text-[#71717A] dark:text-[#A1A1AA]">
                   {diagnosisScope === 'single'
-                    ? '默认省流模式：仅分析最近 1 组练习与极简基线差值，避免长上下文。'
+                    ? '增量累计模式：每组训练结束后自动继续积累，等你主动点击分析时再统一压缩诊断。'
                     : '压缩全周期复盘：将全部历史分阶段浓缩为早 / 中 / 近期关键指标，严控上下文。'}
                 </p>
               </div>
@@ -571,8 +590,8 @@ export function PlanView({
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>
                         {diagnosisScope === 'single'
-                          ? '正在压缩分析最近练习...'
-                          : '正在压缩全周期复盘...'}
+                          ? `正在按所选思考深度分析累计 ${tokenEstimate.sessionsAnalyzed} 组...`
+                          : '正在按所选思考深度压缩全周期复盘...'}
                       </span>
                     </>
                   ) : (
@@ -582,9 +601,9 @@ export function PlanView({
                         {eligibility.reason === 'no_sessions'
                           ? '请先完成至少 1 组练习'
                           : eligibility.reason === 'no_new_practice'
-                            ? '完成新练习后可生成新档案'
+                            ? '完成新练习后将继续累计待分析批次'
                             : diagnosisScope === 'single'
-                              ? '生成单次练习 AI 诊断'
+                              ? `分析已累计 ${eligibility.newSessionsCount} 组训练（${eligibility.newQuestionsCount} 题）`
                               : '生成全周期压缩总结复盘'}
                       </span>
                     </>
@@ -601,7 +620,7 @@ export function PlanView({
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>
                       覆盖重算最近
-                      {diagnosisScope === 'single' ? '单次分析' : '全部复盘'}
+                      {diagnosisScope === 'single' ? '累计分析' : '全部复盘'}
                       （不重复归档）
                     </span>
                   </button>
@@ -641,7 +660,7 @@ export function PlanView({
                             </span>
                             <span className="px-1.5 py-0.5 rounded-md bg-[#EEF4FF] dark:bg-[#1E3A8A]/40 text-[#2563EB] dark:text-[#93C5FD] text-[10px] font-medium shrink-0">
                               {(latestDiagnosis.scope ?? 'summary') === 'single'
-                                ? '单次分析'
+                                ? '累计分析'
                                 : '全部复盘'}
                             </span>
                           </div>
@@ -796,7 +815,7 @@ export function PlanView({
                                   <div className="flex items-center gap-1.5 min-w-0">
                                     <span className="px-1.5 py-0.5 rounded bg-[#F4F4F5] dark:bg-white/[0.06] text-[10px] font-medium text-[#52525B] dark:text-[#A1A1AA] shrink-0">
                                       {(d.scope ?? 'summary') === 'single'
-                                        ? '单次'
+                                        ? '累计'
                                         : '复盘'}
                                     </span>
                                     <span className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">

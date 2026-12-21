@@ -5,6 +5,7 @@ import type {
   AttemptRecord,
   CoachRecommendationState,
   CoachTagRecommendation,
+  DailyCheckinRecord,
   FetchedModelInfo,
   InputStep,
   LevelId,
@@ -285,6 +286,32 @@ export function sanitizeCoachRecommendations(
   };
 }
 
+export function sanitizeCheckins(
+  val: unknown
+): Record<string, DailyCheckinRecord> {
+  if (!val || typeof val !== 'object') return {};
+  const result: Record<string, DailyCheckinRecord> = {};
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  for (const [key, item] of Object.entries(val as Record<string, unknown>)) {
+    if (!dateRe.test(key) || !item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const checkedInAt =
+      typeof rec.checkedInAt === 'number' && Number.isFinite(rec.checkedInAt)
+        ? rec.checkedInAt
+        : Date.now();
+    const note =
+      typeof rec.note === 'string' && rec.note.trim()
+        ? rec.note.trim().slice(0, 120)
+        : undefined;
+    result[key] = {
+      dateKey: key,
+      checkedInAt,
+      ...(note ? { note } : {}),
+    };
+  }
+  return result;
+}
+
 export function createInitialState(): NumaState {
   return {
     settings: {
@@ -303,6 +330,7 @@ export function createInitialState(): NumaState {
     placementCompleted: false,
     estimatedLevel: 'L1',
     resolvedReviewMap: {},
+    checkins: {},
   };
 }
 
@@ -371,6 +399,7 @@ export function normalizeLoadedState(raw: unknown): NumaState {
         parsed.resolvedReviewMap && typeof parsed.resolvedReviewMap === 'object'
           ? parsed.resolvedReviewMap
           : {},
+      checkins: sanitizeCheckins(parsed.checkins),
     };
   } catch {
     return initial;
@@ -605,6 +634,7 @@ export function createBackupPayload(
       placementCompleted: state.placementCompleted,
       estimatedLevel: state.estimatedLevel,
       resolvedReviewMap: state.resolvedReviewMap,
+      checkins: sanitizeCheckins(state.checkins),
       includeApiKeys,
       aiConfig: {
         activeProvider: state.aiConfig.activeProvider,
@@ -710,6 +740,10 @@ export function parseBackupPayload(
       d.resolvedReviewMap && typeof d.resolvedReviewMap === 'object'
         ? d.resolvedReviewMap
         : currentState.resolvedReviewMap,
+    checkins:
+      d.checkins !== undefined
+        ? sanitizeCheckins(d.checkins)
+        : sanitizeCheckins(currentState.checkins),
   };
 }
 

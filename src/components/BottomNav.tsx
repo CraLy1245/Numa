@@ -1,16 +1,19 @@
-import { BarChart3, CalendarCheck, Settings, Zap } from 'lucide-react';
+import { BarChart3, CalendarCheck, Compass, Settings, Zap } from 'lucide-react';
 import type { TabId } from '../types/numa';
 
 interface BottomNavProps {
   activeTab: TabId;
   onChange: (tab: TabId) => void;
   planDot?: 'loading' | 'ready' | 'error' | null;
+  pendingAnalysisCount?: number;
+  checkedInToday?: boolean;
   statsReviewCount?: number;
 }
 
 const TABS: { id: TabId; label: string; icon: typeof Zap }[] = [
   { id: 'train', label: '训练', icon: Zap },
-  { id: 'plan', label: '计划', icon: CalendarCheck },
+  { id: 'checkin', label: '打卡', icon: CalendarCheck },
+  { id: 'plan', label: '计划', icon: Compass },
   { id: 'stats', label: '统计', icon: BarChart3 },
   { id: 'settings', label: '设置', icon: Settings },
 ];
@@ -19,6 +22,8 @@ export function BottomNav({
   activeTab,
   onChange,
   planDot = null,
+  pendingAnalysisCount = 0,
+  checkedInToday = false,
   statsReviewCount = 0,
 }: BottomNavProps) {
   const activeIndex = Math.max(
@@ -31,19 +36,19 @@ export function BottomNav({
       aria-label="主导航"
       className="shrink-0 relative z-30 w-full numa-nav-dock pb-safe"
     >
-      <div className="relative grid grid-cols-4 h-[60px] mx-2">
+      <div className="relative grid grid-cols-5 h-[60px] mx-1.5">
         {/* Sliding capsule & top cobalt accent bar */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-0 flex flex-col items-center justify-center will-change-transform"
           style={{
-            width: '25%',
+            width: '20%',
             transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
             transition: 'transform 340ms var(--ease-dock-spring)',
           }}
         >
           <span className="numa-nav-beam absolute top-0" />
-          <div className="w-[76%] h-[46px] rounded-xl bg-[#09090B]/[0.055] dark:bg-white/[0.085] border border-black/[0.04] dark:border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-transform duration-200" />
+          <div className="w-[82%] h-[46px] rounded-xl bg-[#09090B]/[0.055] dark:bg-white/[0.085] border border-black/[0.04] dark:border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-transform duration-200" />
         </div>
 
         {TABS.map((tab) => {
@@ -74,18 +79,33 @@ export function BottomNav({
                     strokeWidth={isActive ? 2.2 : 1.75}
                   />
 
-                  {tab.id === 'plan' && planDot && (
+                  {tab.id === 'checkin' && checkedInToday && (
                     <span
                       aria-hidden="true"
-                      className={`absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full ring-2 ring-white dark:ring-[#07070A] ${
-                        planDot === 'loading'
-                          ? 'bg-[#2563EB] dark:bg-[#60A5FA]'
-                          : planDot === 'error'
-                            ? 'bg-rose-500'
-                            : 'bg-emerald-500'
-                      }`}
+                      className="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#07070A]"
                     />
                   )}
+
+                  {tab.id === 'plan' &&
+                    (planDot ? (
+                      <span
+                        aria-hidden="true"
+                        className={`absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full ring-2 ring-white dark:ring-[#07070A] ${
+                          planDot === 'loading'
+                            ? 'bg-[#2563EB] dark:bg-[#60A5FA]'
+                            : planDot === 'error'
+                              ? 'bg-rose-500'
+                              : 'bg-emerald-500'
+                        }`}
+                      />
+                    ) : pendingAnalysisCount > 0 ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-1 -right-2.5 px-1 min-w-[14px] h-[14px] rounded-full bg-[#2563EB] dark:bg-[#3B82F6] text-white text-[9px] font-num font-semibold leading-none inline-flex items-center justify-center ring-2 ring-white dark:ring-[#07070A]"
+                      >
+                        {pendingAnalysisCount > 99 ? '99+' : pendingAnalysisCount}
+                      </span>
+                    ) : null)}
 
                   {tab.id === 'stats' && statsReviewCount > 0 && (
                     <span

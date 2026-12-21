@@ -26,6 +26,8 @@ import {
   estimateTokenCount,
   flattenAttempts,
   formatCompactAttemptRecord,
+  selectPendingIncrementalSessions,
+  selectSessionsForOverwriteSingle,
   TAG_EXPECTED_MS,
 } from './analytics';
 import { getTechniqueGuide } from './techniques';
@@ -406,16 +408,16 @@ export type AITaskKind =
   | 'test';
 
 /**
- * Cap or disable thinking depth by task complexity so lightweight calls
- * (connection tests, quick recommendations, Q&A, lessons) and DeepSeek auto mode
- * never waste reasoning quota.
+ * Resolve the actual thinking mode for a task strictly honoring the user's explicit selection.
+ * Never silently downgrades explicit tiers (minimal / low / medium / high / max) across analysis,
+ * lessons, recommendations, chat, or tests.
  */
 export function resolveTaskThinkingMode(
   providerId: ProviderPresetId | undefined,
   model: string,
   mode: ThinkingMode | undefined,
   baseUrl: string,
-  task: AITaskKind
+  _task: AITaskKind
 ): ThinkingMode {
   const effective = resolveEffectiveThinkingMode(
     providerId,
@@ -427,66 +429,113 @@ export function resolveTaskThinkingMode(
   const isDeepSeek =
     providerId === 'deepseek' || /(deepseek-flash|deepseek-v4)/i.test(model);
 
-  if (isDeepSeek) {
-    // DeepSeek V4 defaults server-side to high thinking + 64K max_tokens.
-    // In 'auto' mode, explicitly disable thinking on every task to avoid silent quota burn.
-    if (effective === 'auto') return 'off';
-    if (
-      task === 'test' ||
-      task === 'quick' ||
-      task === 'recommend' ||
-      task === 'lesson'
-    ) {
-      if (
-        effective === 'high' ||
-        effective === 'max' ||
-        effective === 'medium'
-      ) {
-        return 'low';
-      }
-      return effective;
-    }
-    return effective === 'max' ? 'high' : effective;
-  }
-
-  if (
-    (task === 'test' || task === 'quick' || task === 'recommend') &&
-    (effective === 'max' || effective === 'high')
-  ) {
-    return resolveEffectiveThinkingMode(providerId, model, 'low', baseUrl);
+  // Only when user leaves DeepSeek on 'auto', disable server-side default high thinking.
+  // Any explicit tier selected by the user is preserved verbatim without silent downgrade.
+  if (isDeepSeek && effective === 'auto') {
+    return 'off';
   }
 
   return effective;
 }
 
 /**
- * Bound per-task max output tokens so providers never default to 64K/32K limits.
+ * Resolve dynamic request timeout so higher thinking budgets (high / max) never abort prematurely.
+ */
+export function resolveThinkingTimeoutMs(
+  thinkingMode: ThinkingMode,
+  baseTimeoutMs: number,
+  isTest = false
+): number {
+  if (isTest) {
+    if (thinkingMode === 'max') return Math.max(baseTimeoutMs, 75000);
+    if (thinkingMode === 'high') return Math.max(baseTimeoutMs, 60000);
+    if (thinkingMode === 'medium' || thinkingMode === 'auto') {
+      return Math.max(baseTimeoutMs, 40000);
+    }
+    return baseTimeoutMs;
+  }
+  if (thinkingMode === 'max') return Math.max(baseTimeoutMs, 240000);
+  if (thinkingMode === 'high') return Math.max(baseTimeoutMs, 180000);
+  if (thinkingMode === 'medium' || thinkingMode === 'auto') {
+    return Math.max(baseTimeoutMs, 120000);
+  }
+  return baseTimeoutMs;
+}
+
+/**
+ * Compute per-task max output tokens including full headroom for the selected thinking budget.
+ * In Gemini (maxOutputTokens) and OpenAI-compatible (max_tokens) APIs, this cap covers BOTH
+ * internal reasoning/thought tokens and the final visible JSON/text answer.
  */
 export function resolveMaxOutputTokens(
   task: AITaskKind,
   thinkingMode: ThinkingMode,
-  isThinkingOn: boolean
+  isThinkingOn: boolean,
+  explicitThinkingBudget?: number
 ): number {
+  let baseAnswerTokens: number;
   switch (task) {
     case 'test':
-      return isThinkingOn ? 160 : 32;
+      baseAnswerTokens = 64;
+      break;
     case 'quick':
-      return isThinkingOn ? 640 : 256;
+      baseAnswerTokens = 320;
+      break;
     case 'recommend':
-      return isThinkingOn ? 1024 : 512;
+      baseAnswerTokens = 768;
+      break;
     case 'lesson':
-      return isThinkingOn ? 1536 : 768;
+      baseAnswerTokens = 1400;
+      break;
     case 'chat':
-      return isThinkingOn ? 1536 : 768;
+      baseAnswerTokens = 1024;
+      break;
     case 'diagnosis_single':
-      if (!isThinkingOn) return 1100;
-      return thinkingMode === 'low' || thinkingMode === 'minimal' ? 2048 : 3072;
+      baseAnswerTokens = 1600;
+      break;
     case 'diagnosis_summary':
     case 'diagnosis':
     default:
-      if (!isThinkingOn) return 1400;
-      return thinkingMode === 'low' || thinkingMode === 'minimal' ? 2560 : 4096;
+      baseAnswerTokens = 2000;
+      break;
   }
+
+  if (!isThinkingOn || thinkingMode === 'off') {
+    return baseAnswerTokens;
+  }
+
+  let thinkingHeadroom: number;
+  if (
+    typeof explicitThinkingBudget === 'number' &&
+    Number.isFinite(explicitThinkingBudget) &&
+    explicitThinkingBudget > 0
+  ) {
+    thinkingHeadroom = Math.round(explicitThinkingBudget);
+  } else {
+    switch (thinkingMode) {
+      case 'minimal':
+        thinkingHeadroom = 1024;
+        break;
+      case 'low':
+        thinkingHeadroom = 2048;
+        break;
+      case 'medium':
+        thinkingHeadroom = 6144;
+        break;
+      case 'high':
+        thinkingHeadroom = 18432;
+        break;
+      case 'max':
+        thinkingHeadroom = 26624;
+        break;
+      case 'auto':
+      default:
+        thinkingHeadroom = 8192;
+        break;
+    }
+  }
+
+  return Math.min(65536, baseAnswerTokens + thinkingHeadroom);
 }
 
 /**
@@ -761,19 +810,19 @@ export function describeThinkingBehavior(
     if (providerId === 'deepseek') {
       return {
         badge: `thinking:${tType}${effort}`,
-        hint: 'DeepSeek 适配关闭 / 低 (low) / 高 (high) 档位；精讲与轻量推荐会自动压低思考预算，若旧端点报错 400 将自动回退。',
+        hint: '严格按所选 DeepSeek 思考档位发送请求并匹配充足输出额度，不再自动降级。',
       };
     }
     return {
       badge: `thinking:${tType}${effort}`,
-      hint: '按厂商兼容参数调节思考开关，若当前模型报错 400 会自动回退。',
+      hint: '严格按所选思考深度发送参数并自动预留对应推理 Token 额度。',
     };
   }
 
   const effort = String(params.reasoning_effort ?? effectiveMode);
   return {
     badge: `effort=${effort}`,
-    hint: '通过 reasoning_effort 传递推理深度，不兼容时自动回退默认请求。',
+    hint: '通过 reasoning_effort 严格传递所选推理深度，并按档位匹配输出上限。',
   };
 }
 
@@ -1128,6 +1177,7 @@ export function parseAndValidateDiagnosis(
     resolvedModel?: string;
     latencyMs?: number;
     fallbackNote?: string;
+    sourceSessionIds?: string[];
     sourceSessionCount?: number;
     sourceTotalQuestions?: number;
     sourceLastSessionAt?: number;
@@ -1271,6 +1321,9 @@ export function parseAndValidateDiagnosis(
     ...(extras?.scope ? { scope: extras.scope } : {}),
     ...(extras?.sourceSessionId
       ? { sourceSessionId: extras.sourceSessionId }
+      : {}),
+    ...(extras?.sourceSessionIds && extras.sourceSessionIds.length > 0
+      ? { sourceSessionIds: extras.sourceSessionIds }
       : {}),
     diagnosis_summary: summary,
     ...(habitAnalysis ? { habit_analysis: habitAnalysis } : {}),
@@ -2176,7 +2229,7 @@ async function resilientFetch(
         headers,
         ...(typeof init.body === 'string' ? { body: init.body } : {}),
         connectTimeout: 10000,
-        readTimeout: 90000,
+        readTimeout: 240000,
         proxyMode: activeNetworkProxy.mode,
         proxyHost: activeNetworkProxy.host,
         proxyPort: activeNetworkProxy.port,
@@ -2263,7 +2316,7 @@ async function resilientFetch(
       headers,
       ...(data !== undefined ? { data } : {}),
       connectTimeout: 20000,
-      readTimeout: 90000,
+      readTimeout: 240000,
     }),
     init.signal
   ).catch((fallbackErr) => {
@@ -2641,7 +2694,8 @@ export async function testAIConnection(
     'test'
   );
   const start = performance.now();
-  const { signal, cleanup } = mergeAbortSignals(25000);
+  const testTimeoutMs = resolveThinkingTimeoutMs(thinkingMode, 25000, true);
+  const { signal, cleanup } = mergeAbortSignals(testTimeoutMs);
 
   try {
     if (useGeminiNative) {
@@ -2652,7 +2706,7 @@ export async function testAIConnection(
       const postGemini = async (withThinking: boolean) => {
         const isGeminiThinkingOn =
           withThinking &&
-          (Boolean(thinkingConfig) ||
+          ((Boolean(thinkingConfig) && thinkingConfig?.thinkingBudget !== 0) ||
             (thinkingMode === 'auto' &&
               !/^(gemini-1\.|gemini-2\.0(?!.*thinking)|gemma-[123]\b)/.test(
                 modelId.toLowerCase()
@@ -2661,7 +2715,8 @@ export async function testAIConnection(
           maxOutputTokens: resolveMaxOutputTokens(
             'test',
             thinkingMode,
-            isGeminiThinkingOn
+            isGeminiThinkingOn,
+            withThinking ? thinkingConfig?.thinkingBudget : undefined
           ),
         };
         if (withThinking && thinkingConfig) {
@@ -2686,8 +2741,8 @@ export async function testAIConnection(
       let res = await postGemini(true);
       if (!res.ok && thinkingConfig) {
         const firstErr = await res.text().catch(() => '');
-        if (isThinkingParamError(res.status, firstErr)) {
-          fallbackNote = '所选模型不支持当前思考参数，已自动回退默认模式';
+        if (isThinkingParamError(res.status, firstErr) && thinkingMode === 'auto') {
+          fallbackNote = '所选模型不支持默认思考参数，已按标准模式探测';
           res = await postGemini(false);
         } else {
           const latencyMs = Math.round(performance.now() - start);
@@ -2717,7 +2772,7 @@ export async function testAIConnection(
           latencyMs,
           message:
             extracted.finishReason === 'MAX_TOKENS'
-              ? '模型思考耗尽了输出上限，请调低思考深度后重试'
+              ? '模型思考耗尽了输出上限，请检查模型配置或重试'
               : '接口已响应，但 Gemini 未返回可见文本内容',
         };
       }
@@ -2771,10 +2826,19 @@ export async function testAIConnection(
       params: Record<string, unknown>,
       thinkingOn: boolean
     ) => {
+      const explicitBudget =
+        typeof params.thinking_budget === 'number'
+          ? params.thinking_budget
+          : undefined;
       const body: Record<string, unknown> = {
         model: config.model.trim(),
         messages: [{ role: 'user', content: 'Reply with OK.' }],
-        max_tokens: resolveMaxOutputTokens('test', thinkingMode, thinkingOn),
+        max_tokens: resolveMaxOutputTokens(
+          'test',
+          thinkingMode,
+          thinkingOn,
+          explicitBudget
+        ),
         ...params,
       };
       return resilientFetch(endpoint, {
@@ -2802,7 +2866,7 @@ export async function testAIConnection(
           if (!res.ok) {
             const secondErr = await res.text().catch(() => '');
             if (isThinkingParamError(res.status, secondErr)) {
-              fallbackNote = '所选模型不支持当前思考参数，已自动回退兼容模式';
+              fallbackNote = '所选模型不支持当前关闭参数，已按兼容模式探测';
               res = await postOpenAI({}, false);
             } else {
               const latencyMs = Math.round(performance.now() - start);
@@ -2815,9 +2879,16 @@ export async function testAIConnection(
           } else {
             fallbackNote = '所选网关使用 reasoning_effort 兼容关闭思考';
           }
-        } else {
-          fallbackNote = '所选模型不支持当前思考参数，已自动回退默认模式';
+        } else if (thinkingMode === 'auto' || thinkingMode === 'off') {
+          fallbackNote = '所选模型不支持当前思考参数，已按标准模式探测';
           res = await postOpenAI({}, false);
+        } else {
+          const latencyMs = Math.round(performance.now() - start);
+          return {
+            ok: false,
+            latencyMs,
+            message: mapHttpError(res.status, firstErr),
+          };
         }
       } else {
         const latencyMs = Math.round(performance.now() - start);
@@ -2903,12 +2974,12 @@ export function buildDiagnosisSystemPrompt(
   const tagReference = buildCompactTagCatalog();
   const inputGuide =
     scope === 'single'
-      ? `单次输入(m="s"): s={mode,stg,q,a(0-1),ms,sr(速度比),p50,p90,d?:{pn历史组,da准确率差pp,dsr速度差}}; hb={st(bal/acc/spd/hes),fk首键ms,tp输入ms,br退格%,sc自纠,fat末段pp}; tg=[{t,n,a,ms,sr,h犹豫,e主错因}]; bad/slow="t|expr|ok|in|ms|fk|bk|ep|path"(cb10借位十位/ones个位/dec小数点/swap倒序/inc未完/calc误算); pl/bs=计划与瓶颈bn/zpd/候选rec。`
+      ? `累计批次输入(m="s"): s={sc累计组数,mode,stg,q总题,a(0-1),ms,sr(速度比),p50,p90,d?:{pn历史组,da准确率差pp,dsr速度差}}; hb={st(bal/acc/spd/hes),fk首键ms,tp输入ms,br退格%,sc自纠,fat末段pp}; tg=[{t,n,a,ms,sr,h犹豫,e主错因}]; bad/slow="t|expr|ok|in|ms|fk|bk|ep|path"(cb10借位十位/ones个位/dec小数点/swap倒序/inc未完/calc误算); pl/bs=计划与瓶颈bn/zpd/候选rec。`
       : `复盘输入(m="sum"): ov={sc组,q题,a(0-1),ms,p50,p90,dsrPct提速%}; ep=早中近分期[{k,sc,q,a,ms,sr}]; lv=L1..L6掌控(M熟/S稳/W弱/C危); hb={st,fk,tp,br,sc,fat}; tg=Top5弱+Top2强[{t,n,a,ra近率,sr,m掌控,tr趋势i/s/d,e}]; err/bad/slow=错因与样本"t|expr|ok|in|ms|fk|bk|ep|path"; pl/bs=计划与瓶颈bn/zpd。`;
 
   const reviewSpec =
     scope === 'single'
-      ? `"multi_session_review": "30~70字点评d对比或组内稳定性节奏建议"`
+      ? `"multi_session_review": "30~70字点评本批累计训练对比d的变化或组间稳定性节奏建议"`
       : `"multi_session_review": "50~100字点评ep跨期演变与下阶段节奏建议"`;
 
   return `你是Numa口算教练。按压缩数据输出诊断、速算技巧、推荐攻克题型与下阶段权重。只输出单个合法json对象，禁代码块/多余文本/未转义换行/LaTeX反斜杠(用+ - × ÷)，不出具体题。
@@ -2941,11 +3012,14 @@ json模板:
 
 function buildDiagnosisUserPrompt(
   scope: DiagnosisScope,
-  payload: unknown
+  payload: unknown,
+  sessionsAnalyzed = 1
 ): string {
   const prefix =
     scope === 'single'
-      ? '以下是我最近一组练习的压缩统计数据（附历史精简对比），请生成单次深度诊断与下阶段权重 json：'
+      ? sessionsAnalyzed > 1
+        ? `以下是我自上次分析后累计完成的 ${sessionsAnalyzed} 组训练压缩统计数据（附历史精简对比），请生成累计深度诊断与下阶段权重 json：`
+        : '以下是我本批待分析练习的压缩统计数据（附历史精简对比），请生成深度诊断与下阶段权重 json：'
       : '以下是我全周期分阶段压缩的口算总览数据，请生成总结复盘诊断与下阶段权重 json：';
   return `${prefix}\n${JSON.stringify(payload)}`;
 }
@@ -2962,15 +3036,31 @@ export interface DiagnosisTokenEstimate {
 export function estimateDiagnosisPromptTokens(
   sessions: SessionRecord[],
   currentPlan: AIStagePlan,
-  scope: DiagnosisScope = 'single'
+  scope: DiagnosisScope = 'single',
+  diagnoses: AIDiagnosisResult[] = []
 ): DiagnosisTokenEstimate {
+  const targetSessions =
+    scope === 'single'
+      ? (() => {
+          const pending = selectPendingIncrementalSessions(sessions, diagnoses);
+          return pending.length > 0
+            ? pending
+            : selectSessionsForOverwriteSingle(sessions, diagnoses);
+        })()
+      : undefined;
+
   const compressed = buildCompressedDiagnosisPayload(
     sessions,
     currentPlan,
-    scope
+    scope,
+    targetSessions ? { targetSessions } : undefined
   );
   const systemPrompt = buildDiagnosisSystemPrompt(scope);
-  const userPrompt = buildDiagnosisUserPrompt(scope, compressed.payload);
+  const userPrompt = buildDiagnosisUserPrompt(
+    scope,
+    compressed.payload,
+    compressed.sessionsAnalyzed
+  );
   const systemTokens = estimateTokenCount(systemPrompt);
   const payloadTokens = estimateTokenCount(userPrompt);
   return {
@@ -2987,7 +3077,11 @@ export async function requestAIDiagnosis(
   aiConfig: AIConfig,
   sessions: SessionRecord[],
   currentPlan: AIStagePlan,
-  scope: DiagnosisScope = 'single'
+  scope: DiagnosisScope = 'single',
+  options?: {
+    diagnoses?: AIDiagnosisResult[];
+    overwriteLatest?: boolean;
+  }
 ): Promise<AIDiagnosisResult> {
   const providerMeta = getProviderMeta(aiConfig.activeProvider);
   const config = aiConfig.providers[aiConfig.activeProvider];
@@ -3003,13 +3097,36 @@ export async function requestAIDiagnosis(
     throw new Error('暂无答题记录，请先完成一组练习或首次摸底测试再发起 AI 诊断');
   }
 
+  let targetSessions: SessionRecord[] | undefined;
+  if (scope === 'single') {
+    if (options?.overwriteLatest) {
+      targetSessions = selectSessionsForOverwriteSingle(
+        sessions,
+        options?.diagnoses ?? []
+      );
+    } else if (options?.diagnoses) {
+      const pending = selectPendingIncrementalSessions(
+        sessions,
+        options.diagnoses
+      );
+      if (pending.length > 0) {
+        targetSessions = pending;
+      }
+    }
+  }
+
   const compressed = buildCompressedDiagnosisPayload(
     sessions,
     currentPlan,
-    scope
+    scope,
+    targetSessions ? { targetSessions } : undefined
   );
   const systemPrompt = buildDiagnosisSystemPrompt(scope);
-  const userPrompt = buildDiagnosisUserPrompt(scope, compressed.payload);
+  const userPrompt = buildDiagnosisUserPrompt(
+    scope,
+    compressed.payload,
+    compressed.sessionsAnalyzed
+  );
   const taskKind: AITaskKind =
     scope === 'single' ? 'diagnosis_single' : 'diagnosis_summary';
 
@@ -3032,14 +3149,15 @@ export async function requestAIDiagnosis(
   const targetSession = compressed.sessionId
     ? sessions.find((s) => s.id === compressed.sessionId)
     : undefined;
-  const sourceSessionCount =
-    scope === 'single' ? 1 : compressed.sessionsAnalyzed;
+  const sourceSessionIds = compressed.sessionIds;
+  const sourceSessionCount = compressed.sessionsAnalyzed;
   const sourceTotalQuestions = compressed.totalQuestions;
   const sourceLastSessionAt =
     scope === 'single' && targetSession
       ? targetSession.finishedAt || targetSession.startedAt || latestSessionAt
       : latestSessionAt;
-  const { signal, cleanup } = mergeAbortSignals(90000);
+  const diagTimeoutMs = resolveThinkingTimeoutMs(thinkingMode, 90000);
+  const { signal, cleanup } = mergeAbortSignals(diagTimeoutMs);
 
   try {
     if (useGeminiNative) {
@@ -3050,25 +3168,22 @@ export async function requestAIDiagnosis(
       const thinkingConfig = buildGeminiThinkingConfig(modelId, thinkingMode);
 
       const postGeminiDiagnosis = async (
-        overrideMode: ThinkingMode | null,
+        withThinkingCfg: boolean,
         withJsonMime: boolean
       ) => {
-        const effectiveModeForBudget = overrideMode ?? thinkingMode;
-        const effectiveCfg =
-          overrideMode !== null
-            ? buildGeminiThinkingConfig(modelId, overrideMode)
-            : thinkingConfig;
+        const effectiveCfg = withThinkingCfg ? thinkingConfig : undefined;
         const isGeminiThinkingOn =
-          Boolean(effectiveCfg) ||
-          (effectiveModeForBudget === 'auto' &&
+          (Boolean(effectiveCfg) && effectiveCfg?.thinkingBudget !== 0) ||
+          (thinkingMode === 'auto' &&
             !/^(gemini-1\.|gemini-2\.0(?!.*thinking)|gemma-[123]\b)/.test(
               modelId.toLowerCase()
             ));
         const generationConfig: Record<string, unknown> = {
           maxOutputTokens: resolveMaxOutputTokens(
             taskKind,
-            effectiveModeForBudget,
-            isGeminiThinkingOn
+            thinkingMode,
+            isGeminiThinkingOn,
+            effectiveCfg?.thinkingBudget
           ),
         };
         if (!isGemma && withJsonMime) {
@@ -3109,15 +3224,17 @@ export async function requestAIDiagnosis(
       };
 
       let fallbackNote: string | undefined;
-      let res = await postGeminiDiagnosis(null, true);
+      let usedJsonMime = !isGemma;
+      let res = await postGeminiDiagnosis(true, usedJsonMime);
       if (!res.ok) {
         const firstErr = await res.text().catch(() => '');
-        if (isThinkingParamError(res.status, firstErr)) {
-          const dropMime = /responseMimeType|response_mime_type|json/i.test(
-            firstErr
-          );
-          fallbackNote = '所选模型不支持当前思考参数，已自动回退默认模式';
-          res = await postGeminiDiagnosis('off', !dropMime);
+        const isMimeOnlyErr =
+          /responseMimeType|response_mime_type|json/i.test(firstErr) &&
+          !/thinkingConfig|thinkingBudget|thinkingLevel|thinking/i.test(firstErr);
+        if (res.status === 400 && isMimeOnlyErr && usedJsonMime) {
+          // Retry strictly preserving the user's selected thinkingConfig, only relaxing responseMimeType
+          usedJsonMime = false;
+          res = await postGeminiDiagnosis(true, false);
         } else {
           throw new Error(mapHttpError(res.status, firstErr));
         }
@@ -3135,6 +3252,7 @@ export async function requestAIDiagnosis(
         parseAndValidateDiagnosis(extracted.text, providerMeta.name, modelId, {
           scope,
           sourceSessionId: compressed.sessionId,
+          sourceSessionIds,
           thinkingMode,
           thoughtTokens: extracted.thoughtTokens,
           promptTokens: extracted.promptTokens,
@@ -3156,16 +3274,16 @@ export async function requestAIDiagnosis(
         if (!extracted.text) {
           throw new Error(
             extracted.finishReason === 'MAX_TOKENS'
-              ? '思考过程消耗了全部输出额度'
+              ? '模型输出达到 Token 上限，未能完整生成诊断正文，请重试或适当调整思考深度'
               : 'Gemini 未返回有效诊断内容'
           );
         }
         return parseResult();
       } catch (firstParseErr) {
-        if (thinkingMode !== 'off') {
-          fallbackNote =
-            fallbackNote ?? '已自动切换低思考模式重新生成结构化诊断';
-          const retryRes = await postGeminiDiagnosis('off', false);
+        // Retry once without responseMimeType while STRICTLY preserving the user's selected thinkingMode
+        if (usedJsonMime && extracted.finishReason !== 'MAX_TOKENS') {
+          usedJsonMime = false;
+          const retryRes = await postGeminiDiagnosis(true, false);
           if (retryRes.ok) {
             data = await retryRes.json();
             extracted = extractGeminiResponseContent(data);
@@ -3173,11 +3291,6 @@ export async function requestAIDiagnosis(
               return parseResult();
             }
           }
-        }
-        if (extracted.finishReason === 'MAX_TOKENS') {
-          throw new Error(
-            '思考过程消耗了全部输出额度，请将思考深度调低（如设为「低」或「关闭」）后重试'
-          );
         }
         throw firstParseErr;
       }
@@ -3219,6 +3332,10 @@ export async function requestAIDiagnosis(
           /(reasoner|\br1\b|-r1|thinking|deepseek-flash|deepseek-v4|^o[134])/i.test(
             config.model
           ));
+      const explicitBudget =
+        typeof thinkingParams.thinking_budget === 'number'
+          ? thinkingParams.thinking_budget
+          : undefined;
 
       const body: Record<string, unknown> = {
         model: config.model.trim(),
@@ -3229,7 +3346,8 @@ export async function requestAIDiagnosis(
         max_tokens: resolveMaxOutputTokens(
           taskKind,
           modeToUse ?? 'off',
-          isThinkingOn
+          isThinkingOn,
+          explicitBudget
         ),
         ...(isThinkingOn ? {} : { temperature: 0.4 }),
         ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
@@ -3247,10 +3365,21 @@ export async function requestAIDiagnosis(
     };
 
     let fallbackNote: string | undefined;
-    let res = await postOpenAIDiagnosis(thinkingMode, true);
+    let usedJsonFormat = true;
+    let res = await postOpenAIDiagnosis(thinkingMode, usedJsonFormat);
     if (!res.ok) {
       const firstErr = await res.text().catch(() => '');
-      if (isThinkingParamError(res.status, firstErr)) {
+      const isFormatOnlyErr =
+        res.status === 400 &&
+        /response_format|json_object/i.test(firstErr) &&
+        !/thinking|reasoning_effort|enable_thinking|thinking_budget/i.test(
+          firstErr
+        );
+      if (isFormatOnlyErr && usedJsonFormat) {
+        // Retry with the exact same user-selected thinkingMode, only dropping response_format
+        usedJsonFormat = false;
+        res = await postOpenAIDiagnosis(thinkingMode, false);
+      } else if (isThinkingParamError(res.status, firstErr)) {
         const sentParams = buildOpenAIThinkingParams(
           aiConfig.activeProvider,
           config.model,
@@ -3262,23 +3391,28 @@ export async function requestAIDiagnosis(
           (aiConfig.activeProvider === 'deepseek' ||
             /(deepseek-flash|deepseek-v4)/i.test(config.model));
         if (canRetryReasoningNone) {
-          res = await postOpenAIDiagnosis('off', true, {
+          res = await postOpenAIDiagnosis('off', usedJsonFormat, {
             reasoning_effort: 'none',
           });
           if (!res.ok) {
             const secondErr = await res.text().catch(() => '');
             if (isThinkingParamError(res.status, secondErr)) {
-              fallbackNote = '所选模型不支持部分参数，已自动回退兼容模式';
+              fallbackNote = '所选模型不支持关闭参数，已按接口默认模式执行';
               res = await postOpenAIDiagnosis(null, false);
+              usedJsonFormat = false;
             } else {
               throw new Error(mapHttpError(res.status, secondErr));
             }
           } else {
-            fallbackNote = '已自动切换 reasoning_effort 兼容模式关闭思考';
+            fallbackNote = '已使用 reasoning_effort=none 兼容关闭思考';
           }
-        } else {
-          fallbackNote = '所选模型不支持部分参数，已自动回退兼容模式';
+        } else if (thinkingMode === 'auto' || thinkingMode === 'off') {
+          fallbackNote = '所选模型不支持部分兼容参数，已按接口默认模式执行';
+          usedJsonFormat = false;
           res = await postOpenAIDiagnosis(null, false);
+        } else {
+          // Never silently downgrade an explicitly selected thinking tier
+          throw new Error(mapHttpError(res.status, firstErr));
         }
       } else {
         throw new Error(mapHttpError(res.status, firstErr));
@@ -3301,6 +3435,7 @@ export async function requestAIDiagnosis(
         {
           scope,
           sourceSessionId: compressed.sessionId,
+          sourceSessionIds,
           thinkingMode,
           thoughtTokens: extracted.thoughtTokens,
           promptTokens: extracted.promptTokens,
@@ -3322,17 +3457,21 @@ export async function requestAIDiagnosis(
     try {
       if (!extracted.text) {
         throw new Error(
-          extracted.hasReasoningOnly
-            ? '模型仅输出了思考过程而未生成诊断 json'
+          extracted.hasReasoningOnly || extracted.finishReason === 'length'
+            ? '模型推理占用了全部输出额度而未输出诊断正文，请重试或检查模型上限'
             : '模型返回格式异常，缺少有效诊断正文'
         );
       }
       return parseOpenAIResult();
     } catch (firstParseErr) {
-      if (thinkingMode !== 'off') {
-        fallbackNote =
-          fallbackNote ?? '已自动切换无思考极速模式重试并成功解析';
-        const retryRes = await postOpenAIDiagnosis('off', false);
+      // Retry once without response_format while STRICTLY keeping the user's selected thinkingMode
+      if (
+        usedJsonFormat &&
+        !extracted.hasReasoningOnly &&
+        extracted.finishReason !== 'length'
+      ) {
+        usedJsonFormat = false;
+        const retryRes = await postOpenAIDiagnosis(thinkingMode, false);
         if (retryRes.ok) {
           data = await retryRes.json();
           extracted = extractOpenAIResponseContent(data);
@@ -3341,19 +3480,15 @@ export async function requestAIDiagnosis(
           }
         }
       }
-      if (extracted.hasReasoningOnly) {
-        throw new Error(
-          '模型仅输出了思考过程而未生成诊断 json，请将思考深度设为「低」或「关闭」后重试'
-        );
-      }
       throw firstParseErr;
     }
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
+      const sec = Math.round(diagTimeoutMs / 1000);
       throw new Error(
         useGeminiNative
-          ? 'AI 诊断超时 (90s)：请检查 Karing VPN 节点（建议美/日/新）与 TUN 分流规则，或适当调低思考深度后重试'
-          : 'AI 诊断超时 (90s)，请适当调低思考深度或检查网络后重试'
+          ? `AI 诊断超时 (${sec}s)：请检查 Karing VPN 节点（建议美/日/新）与 TUN 分流规则后重试`
+          : `AI 诊断超时 (${sec}s)，请检查网络状态后重试`
       );
     }
     if (
@@ -3433,8 +3568,9 @@ async function callAIModelText(
     );
 
   const startedAt = Date.now();
+  const effectiveTimeoutMs = resolveThinkingTimeoutMs(effectiveThinking, timeoutMs);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
 
   const runOnce = async (
     thinkingModeToUse: ThinkingMode | null,
@@ -3452,7 +3588,7 @@ async function callAIModelText(
           ? buildGeminiThinkingConfig(modelId, thinkingModeToUse)
           : undefined;
       const isGeminiThinkingOn =
-        Boolean(thinkingConfig) ||
+        (Boolean(thinkingConfig) && thinkingConfig?.thinkingBudget !== 0) ||
         (effectiveModeForBudget === 'auto' &&
           !/^(gemini-1\.|gemini-2\.0(?!.*thinking)|gemma-[123]\b)/.test(
             modelId.toLowerCase()
@@ -3462,7 +3598,8 @@ async function callAIModelText(
         maxOutputTokens: resolveMaxOutputTokens(
           task,
           effectiveModeForBudget,
-          isGeminiThinkingOn
+          isGeminiThinkingOn,
+          thinkingConfig?.thinkingBudget
         ),
       };
       if (!isGemini3Plus) {
@@ -3528,10 +3665,10 @@ async function callAIModelText(
       if (!extracted.text) {
         const emptyErr = new Error(
           extracted.finishReason === 'MAX_TOKENS'
-            ? '模型输出被思考 Token 占满，请将思考深度调低后重试'
+            ? '模型输出被思考 Token 占满，请重试或检查模型上限'
             : '模型返回为空，请检查模型名称或稍后重试'
         ) as Error & { retryableEmpty?: boolean };
-        emptyErr.retryableEmpty = true;
+        emptyErr.retryableEmpty = false;
         throw emptyErr;
       }
       return {
@@ -3573,6 +3710,10 @@ async function callAIModelText(
         /(reasoner|\br1\b|-r1|thinking|deepseek-flash|deepseek-v4|^o[134])/i.test(
           model
         ));
+    const explicitBudget =
+      typeof thinkingParams.thinking_budget === 'number'
+        ? thinkingParams.thinking_budget
+        : undefined;
 
     const body: Record<string, unknown> = {
       model,
@@ -3586,7 +3727,8 @@ async function callAIModelText(
       max_tokens: resolveMaxOutputTokens(
         task,
         thinkingModeToUse ?? 'off',
-        isThinkingOn
+        isThinkingOn,
+        explicitBudget
       ),
       ...(isThinkingOn ? {} : { temperature: jsonMode ? 0.3 : 0.45 }),
       ...(allowJsonFormat && jsonMode
@@ -3628,10 +3770,10 @@ async function callAIModelText(
     if (!extracted.text) {
       const emptyErr = new Error(
         extracted.hasReasoningOnly || extracted.finishReason === 'length'
-          ? '推理过程占满了输出额度，请调低思考档位或切换高速模型后重试'
+          ? '推理过程占满了输出额度，请重试或检查模型上限'
           : '模型未返回有效内容，请重试'
       ) as Error & { retryableEmpty?: boolean };
-      emptyErr.retryableEmpty = true;
+      emptyErr.retryableEmpty = false;
       throw emptyErr;
     }
 
@@ -3654,15 +3796,24 @@ async function callAIModelText(
       return await runOnce(effectiveThinking, true);
     } catch (err) {
       const status = (err as { status?: number })?.status;
-      const retryableEmpty = Boolean(
-        (err as { retryableEmpty?: boolean })?.retryableEmpty
-      );
       const msg = err instanceof Error ? err.message : '';
       const rawBody = (err as { rawBody?: string })?.rawBody ?? '';
+      const combinedErr = `${msg} ${rawBody}`;
+      const isFormatOnlyIssue =
+        status === 400 &&
+        /response_format|responseMimeType|response_mime_type|json_object/i.test(
+          combinedErr
+        ) &&
+        !/thinking|reasoning_effort|enable_thinking|thinking_budget|thinkingLevel/i.test(
+          combinedErr
+        );
+      if (isFormatOnlyIssue && jsonMode) {
+        return await runOnce(effectiveThinking, false);
+      }
       const isParamIssue =
         status === 400 &&
         /thinking|reasoning_effort|enable_thinking|budget|level|response_format|responseMimeType|systemInstruction|unsupported|invalid/i.test(
-          `${msg} ${rawBody}`
+          combinedErr
         );
       if (isParamIssue) {
         const sentParams = buildOpenAIThinkingParams(
@@ -3685,10 +3836,9 @@ async function callAIModelText(
             return await runOnce(null, false);
           }
         }
-        return await runOnce(null, false);
-      }
-      if (retryableEmpty && effectiveThinking !== 'off') {
-        return await runOnce('off', false);
+        if (effectiveThinking === 'auto' || effectiveThinking === 'off') {
+          return await runOnce(null, false);
+        }
       }
       throw err;
     }
@@ -3825,33 +3975,31 @@ export async function requestAITechniqueLesson(
         totalTokens: result.totalTokens,
       }
     );
-  } catch (firstErr) {
-    if (result.effectiveThinking !== 'off') {
-      const retryResult = await callAIModelText({
-        aiConfig,
-        systemPrompt,
-        userMessages: [{ role: 'user', content: userContent }],
-        jsonMode: false,
-        timeoutMs: 45000,
-        task: 'lesson',
-        thinkingOverride: 'off',
-      });
-      return parseAndValidateTechniqueLesson(
-        retryResult.text,
-        tag,
-        retryResult.providerName,
-        retryResult.model,
-        {
-          resolvedModel: retryResult.resolvedModel,
-          latencyMs: result.latencyMs + retryResult.latencyMs,
-          promptTokens: retryResult.promptTokens ?? result.promptTokens,
-          completionTokens:
-            retryResult.completionTokens ?? result.completionTokens,
-          totalTokens: retryResult.totalTokens ?? result.totalTokens,
-        }
-      );
-    }
-    throw firstErr;
+  } catch {
+    // Retry once without jsonMode while strictly preserving the user's selected thinking mode
+    const retryResult = await callAIModelText({
+      aiConfig,
+      systemPrompt,
+      userMessages: [{ role: 'user', content: userContent }],
+      jsonMode: false,
+      timeoutMs: 65000,
+      task: 'lesson',
+      thinkingOverride: result.effectiveThinking,
+    });
+    return parseAndValidateTechniqueLesson(
+      retryResult.text,
+      tag,
+      retryResult.providerName,
+      retryResult.model,
+      {
+        resolvedModel: retryResult.resolvedModel,
+        latencyMs: result.latencyMs + retryResult.latencyMs,
+        promptTokens: retryResult.promptTokens ?? result.promptTokens,
+        completionTokens:
+          retryResult.completionTokens ?? result.completionTokens,
+        totalTokens: retryResult.totalTokens ?? result.totalTokens,
+      }
+    );
   }
 }
 
@@ -3960,20 +4108,18 @@ ${tagReference}
 
   try {
     return parseRecResult(result);
-  } catch (firstErr) {
-    if (result.effectiveThinking !== 'off') {
-      const retry = await callAIModelText({
-        aiConfig,
-        systemPrompt,
-        userMessages: [{ role: 'user', content: userContent }],
-        jsonMode: false,
-        timeoutMs: 30000,
-        task: 'recommend',
-        thinkingOverride: 'off',
-      });
-      return parseRecResult(retry);
-    }
-    throw firstErr;
+  } catch {
+    // Retry once without jsonMode while strictly preserving the user's selected thinking mode
+    const retry = await callAIModelText({
+      aiConfig,
+      systemPrompt,
+      userMessages: [{ role: 'user', content: userContent }],
+      jsonMode: false,
+      timeoutMs: 45000,
+      task: 'recommend',
+      thinkingOverride: result.effectiveThinking,
+    });
+    return parseRecResult(retry);
   }
 }
 

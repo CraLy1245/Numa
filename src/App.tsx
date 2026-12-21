@@ -36,6 +36,7 @@ import {
 } from './engine/mathEngine';
 import {
   buildReviewQuestions,
+  computeCheckinSummary,
   computeDiagnosisEligibility,
   computePlacementRecommendation,
   computeRecommendedFocusTags,
@@ -43,6 +44,7 @@ import {
   computeTodayProgress,
   extractReviewQueue,
   flattenAttempts,
+  selectPendingIncrementalSessions,
 } from './engine/analytics';
 import {
   getProviderMeta,
@@ -56,13 +58,14 @@ import {
 } from './engine/aiService';
 import { getLevelInfo, TAG_CATALOG } from './engine/tagCatalog';
 import { BottomNav } from './components/BottomNav';
+import { CheckinView } from './components/CheckinView';
 import { DrillSession, type ActiveDrillConfig } from './components/DrillSession';
 import { TrainView } from './components/TrainView';
 import { PlanView } from './components/PlanView';
 import { StatsView } from './components/StatsView';
 import { SettingsView } from './components/SettingsView';
 
-const TAB_ORDER: TabId[] = ['train', 'plan', 'stats', 'settings'];
+const TAB_ORDER: TabId[] = ['train', 'checkin', 'plan', 'stats', 'settings'];
 
 export default function App() {
   const [state, setState] = useState<NumaState>(() => loadNumaState());
@@ -207,6 +210,21 @@ export default function App() {
   const todayProgress = useMemo(
     () => computeTodayProgress(state.sessions, state.currentPlan),
     [state.sessions, state.currentPlan]
+  );
+
+  const checkinSummary = useMemo(
+    () =>
+      computeCheckinSummary(
+        state.sessions,
+        state.checkins ?? {},
+        state.currentPlan.daily_questions
+      ),
+    [state.sessions, state.checkins, state.currentPlan.daily_questions]
+  );
+
+  const pendingAnalysisCount = useMemo(
+    () => selectPendingIncrementalSessions(state.sessions, state.diagnoses).length,
+    [state.sessions, state.diagnoses]
   );
 
   const reviewQueue = useMemo(
@@ -363,6 +381,24 @@ export default function App() {
     });
   }, []);
 
+  const handleCheckInDay = useCallback((dateKey: string, note?: string) => {
+    setState((prev) => {
+      const existing = prev.checkins?.[dateKey];
+      const trimmedNote = note?.trim();
+      return {
+        ...prev,
+        checkins: {
+          ...(prev.checkins ?? {}),
+          [dateKey]: {
+            dateKey,
+            checkedInAt: existing?.checkedInAt ?? Date.now(),
+            ...(trimmedNote ? { note: trimmedNote.slice(0, 120) } : {}),
+          },
+        },
+      };
+    });
+  }, []);
+
   const handleSelectProvider = useCallback((id: ProviderPresetId) => {
     setState((prev) => ({
       ...prev,
@@ -483,7 +519,11 @@ export default function App() {
           snap.aiConfig,
           snap.sessions,
           snap.currentPlan,
-          scope
+          scope,
+          {
+            diagnoses: snap.diagnoses,
+            overwriteLatest,
+          }
         );
 
         setState((prev) => {
@@ -525,7 +565,7 @@ export default function App() {
         });
         hasManualCoachTagRef.current = false;
 
-        const scopeLabel = scope === 'single' ? '单次分析' : '全部复盘';
+        const scopeLabel = scope === 'single' ? '累计分析' : '全部复盘';
         const modelLabel = result.resolvedModel ?? result.model;
         const latencyLabel =
           typeof result.latencyMs === 'number' ? ` · ${result.latencyMs}ms` : '';
@@ -747,6 +787,7 @@ export default function App() {
       placementCompleted: false,
       estimatedLevel: 'L1',
       resolvedReviewMap: {},
+      checkins: {},
     }));
   }, []);
 
@@ -885,6 +926,32 @@ export default function App() {
               <div
                 className="numa-tab-panel flex flex-col"
                 data-state={
+                  activeTab === 'checkin'
+                    ? 'active'
+                    : TAB_ORDER.indexOf('checkin') < TAB_ORDER.indexOf(activeTab)
+                      ? 'before'
+                      : 'after'
+                }
+                aria-hidden={activeTab !== 'checkin'}
+              >
+                <CheckinView
+                  sessions={state.sessions}
+                  checkins={state.checkins ?? {}}
+                  currentPlan={state.currentPlan}
+                  soundFeedback={state.settings.soundFeedback}
+                  onCheckInDay={handleCheckInDay}
+                  onStartPlanDrill={handleStartPlanDrill}
+                  onOpenPlanDiagnosis={() => {
+                    setDiagnosisScope('single');
+                    setPlanSubTab('diagnosis');
+                    setActiveTab('plan');
+                  }}
+                />
+              </div>
+
+              <div
+                className="numa-tab-panel flex flex-col"
+                data-state={
                   activeTab === 'plan'
                     ? 'active'
                     : TAB_ORDER.indexOf('plan') < TAB_ORDER.indexOf(activeTab)
@@ -999,6 +1066,8 @@ export default function App() {
                       ? 'ready'
                       : null
               }
+              pendingAnalysisCount={pendingAnalysisCount}
+              checkedInToday={checkinSummary.today.isCheckedIn}
               statsReviewCount={reviewQueue.length}
             />
           </>

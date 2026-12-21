@@ -5,6 +5,7 @@ import type {
   AttemptRecord,
   CoachRecommendationState,
   CoachTagRecommendation,
+  DailyCheckinRecord,
   DiagnosisScope,
   ErrorPatternId,
   LevelId,
@@ -1616,6 +1617,7 @@ export function buildDiagnosisPayload(
 export interface CompressedDiagnosisPayloadResult {
   scope: DiagnosisScope;
   sessionId?: string;
+  sessionIds?: string[];
   sessionsAnalyzed: number;
   totalQuestions: number;
   overallAvgMs: number;
@@ -1717,13 +1719,17 @@ function summarizeEpochBucket(
 
 /**
  * Token-optimized dual-mode diagnosis payload builder:
- * - 'single' (default): analyzes only the latest practice session plus a tiny 3-number delta vs prior history.
+ * - 'single' (accumulated incremental batch): analyzes all accumulated pending sessions (or provided targetSessions)
+ *   plus a compact delta vs prior history before the batch.
  * - 'summary': compresses ALL historical sessions into O(1) bounded epochs, level mastery matrix, and Top-K tags.
  */
 export function buildCompressedDiagnosisPayload(
   sessions: SessionRecord[],
   currentPlan: AIStagePlan,
-  scope: DiagnosisScope = 'single'
+  scope: DiagnosisScope = 'single',
+  options?: {
+    targetSessions?: SessionRecord[];
+  }
 ): CompressedDiagnosisPayloadResult {
   const sorted = [...sessions].sort(
     (a, b) => (a.finishedAt || a.startedAt) - (b.finishedAt || b.startedAt)
@@ -1749,8 +1755,15 @@ export function buildCompressedDiagnosisPayload(
   }
 
   if (scope === 'single') {
-    const latest = sorted[sorted.length - 1];
-    const records = latest.records;
+    const batchSessions =
+      options?.targetSessions && options.targetSessions.length > 0
+        ? [...options.targetSessions].sort(
+            (a, b) => (a.finishedAt || a.startedAt) - (b.finishedAt || b.startedAt)
+          )
+        : [sorted[sorted.length - 1]];
+    const latest = batchSessions[batchSessions.length - 1];
+    const batchIdSet = new Set(batchSessions.map((s) => s.id));
+    const records = flattenAttempts(batchSessions);
     const totalQ = records.length;
     const correctQ = records.filter((r) => r.isCorrect).length;
     const accPct = totalQ > 0 ? Math.round((correctQ / totalQ) * 100) : 0;
@@ -1778,15 +1791,21 @@ export function buildCompressedDiagnosisPayload(
           )
         : 1;
 
-    const latestReview = computeMultiSessionReview([latest]);
-    const latestTags = computeTagStats(records);
-    const baseline = computeDiagnosticBaseline([latest], currentPlan);
+    const batchReview = computeMultiSessionReview(batchSessions);
+    const batchTags = computeTagStats(records);
+    const baseline = computeDiagnosticBaseline(batchSessions, currentPlan);
+
+    const earliestBatchTs = batchSessions[0].finishedAt || batchSessions[0].startedAt || 0;
+    const priorSessions = sorted.filter(
+      (s) =>
+        !batchIdSet.has(s.id) &&
+        (s.finishedAt || s.startedAt || 0) <= earliestBatchTs
+    );
 
     let deltaVsPrior:
       | { pn: number; da: number; dsr: number }
       | undefined;
-    if (sorted.length >= 2) {
-      const priorSessions = sorted.slice(0, -1);
+    if (priorSessions.length > 0) {
       const priorRecords = flattenAttempts(priorSessions);
       if (priorRecords.length > 0) {
         const priorAcc = Math.round(
@@ -1812,31 +1831,33 @@ export function buildCompressedDiagnosisPayload(
     return {
       scope: 'single',
       sessionId: latest.id,
-      sessionsAnalyzed: 1,
+      sessionIds: batchSessions.map((s) => s.id),
+      sessionsAnalyzed: batchSessions.length,
       totalQuestions: totalQ,
       overallAvgMs,
       payload: {
         m: 's',
         s: {
+          sc: batchSessions.length,
           mode: latest.mode,
           stg: latest.stageName,
           q: totalQ,
           a: totalQ > 0 ? Number((correctQ / totalQ).toFixed(3)) : 0,
           ms: overallAvgMs,
           sr: speedRatio,
-          p50: latestReview.p50Ms,
-          p90: latestReview.p90Ms,
+          p50: batchReview.p50Ms,
+          p90: batchReview.p90Ms,
           ...(deltaVsPrior ? { d: deltaVsPrior } : {}),
         },
         hb: {
-          st: STYLE_SHORT_CODES[latestReview.speedAccuracyStyle],
-          fk: latestReview.avgFirstKeyMs,
-          tp: latestReview.avgTypingMs,
-          br: latestReview.backspaceRatePct,
-          sc: latestReview.selfCorrectedCount,
-          fat: latestReview.fatigueAccuracyDeltaPct,
+          st: STYLE_SHORT_CODES[batchReview.speedAccuracyStyle],
+          fk: batchReview.avgFirstKeyMs,
+          tp: batchReview.avgTypingMs,
+          br: batchReview.backspaceRatePct,
+          sc: batchReview.selfCorrectedCount,
+          fat: batchReview.fatigueAccuracyDeltaPct,
         },
-        tg: latestTags.slice(0, 6).map((t) => ({
+        tg: batchTags.slice(0, 6).map((t) => ({
           t: t.tag,
           n: t.total,
           a: Number(t.accuracy.toFixed(2)),
@@ -1847,14 +1868,14 @@ export function buildCompressedDiagnosisPayload(
             ? { e: ERROR_PATTERN_SHORT_CODES[t.dominantErrorPattern] }
             : {}),
         })),
-        err: latestReview.errorBreakdown
+        err: batchReview.errorBreakdown
           .slice(0, 3)
           .map(
             (e) =>
               `${ERROR_PATTERN_SHORT_CODES[e.pattern] ?? e.pattern}:${e.sharePct}%`
           ),
-        bad: dedupCompactMistakes(records, 5),
-        slow: pickSlowExemplars(records, 2),
+        bad: dedupCompactMistakes(records, batchSessions.length > 1 ? 6 : 5),
+        slow: pickSlowExemplars(records, batchSessions.length > 1 ? 3 : 2),
         pl: compactPlan,
         bs: {
           bn: baseline.prerequisiteBottlenecks
@@ -2163,12 +2184,93 @@ export interface DiagnosisEligibility {
   scope: DiagnosisScope;
   targetSessionId?: string;
   targetSessionQuestions?: number;
+  pendingSessionIds?: string[];
   newSessionsCount: number;
   newQuestionsCount: number;
   totalSessions: number;
   totalQuestions: number;
   latestSessionAt: number;
   hint: string;
+}
+
+/**
+ * Select all completed sessions that have accumulated since the last incremental ('single') diagnosis.
+ * Every finished training group continues accumulating until the user explicitly triggers analysis.
+ */
+export function selectPendingIncrementalSessions(
+  sessions: SessionRecord[],
+  diagnosisInput: AIDiagnosisResult | AIDiagnosisResult[] | null
+): SessionRecord[] {
+  if (sessions.length === 0) return [];
+  const sorted = [...sessions].sort(
+    (a, b) => (a.finishedAt || a.startedAt || 0) - (b.finishedAt || b.startedAt || 0)
+  );
+  const historyList = Array.isArray(diagnosisInput)
+    ? diagnosisInput
+    : diagnosisInput
+      ? [diagnosisInput]
+      : [];
+  const latestIncremental =
+    historyList
+      .filter((d) => d.scope === 'single')
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0] ?? null;
+
+  if (!latestIncremental) {
+    return sorted;
+  }
+
+  const coveredIds = new Set<string>();
+  if (Array.isArray(latestIncremental.sourceSessionIds)) {
+    for (const id of latestIncremental.sourceSessionIds) {
+      if (id) coveredIds.add(id);
+    }
+  }
+  if (latestIncremental.sourceSessionId) {
+    coveredIds.add(latestIncremental.sourceSessionId);
+  }
+
+  const baselineTime =
+    latestIncremental.sourceLastSessionAt ?? latestIncremental.createdAt;
+
+  return sorted.filter((s) => {
+    if (coveredIds.has(s.id)) return false;
+    const ts = s.finishedAt || s.startedAt || 0;
+    return ts > baselineTime;
+  });
+}
+
+/**
+ * Select the sessions covered by the most recent incremental diagnosis so "overwrite recompute"
+ * re-analyzes that exact accumulated batch.
+ */
+export function selectSessionsForOverwriteSingle(
+  sessions: SessionRecord[],
+  diagnosisInput: AIDiagnosisResult | AIDiagnosisResult[] | null
+): SessionRecord[] {
+  if (sessions.length === 0) return [];
+  const sorted = [...sessions].sort(
+    (a, b) => (a.finishedAt || a.startedAt || 0) - (b.finishedAt || b.startedAt || 0)
+  );
+  const historyList = Array.isArray(diagnosisInput)
+    ? diagnosisInput
+    : diagnosisInput
+      ? [diagnosisInput]
+      : [];
+  const latestIncremental =
+    historyList
+      .filter((d) => d.scope === 'single')
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0] ?? null;
+
+  if (latestIncremental?.sourceSessionIds?.length) {
+    const idSet = new Set(latestIncremental.sourceSessionIds);
+    const matched = sorted.filter((s) => idSet.has(s.id));
+    if (matched.length > 0) return matched;
+  }
+  if (latestIncremental?.sourceSessionId) {
+    const matched = sorted.filter((s) => s.id === latestIncremental.sourceSessionId);
+    if (matched.length > 0) return matched;
+  }
+  return [sorted[sorted.length - 1]];
 }
 
 export function computeDiagnosisEligibility(
@@ -2202,6 +2304,7 @@ export function computeDiagnosisEligibility(
       canOverwrite: false,
       reason: 'no_sessions',
       scope,
+      pendingSessionIds: [],
       newSessionsCount: 0,
       newQuestionsCount: 0,
       totalSessions: 0,
@@ -2227,64 +2330,32 @@ export function computeDiagnosisEligibility(
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0] ?? null;
 
   if (scope === 'single') {
-    if (!matchingLatest) {
-      return {
-        canGenerateNew: true,
-        canOverwrite: false,
-        reason: 'first_diagnosis',
-        scope,
-        targetSessionId: latestSession.id,
-        targetSessionQuestions: latestQuestions,
-        newSessionsCount: 1,
-        newQuestionsCount: latestQuestions,
-        totalSessions,
-        totalQuestions,
-        latestSessionAt,
-        hint: `最近 1 组练习已完成（${latestQuestions} 题），可生成低消耗单次练习精诊。`,
-      };
-    }
-
-    const baselineTime =
-      matchingLatest.sourceLastSessionAt ?? matchingLatest.createdAt;
-    const isSameSession =
-      Boolean(matchingLatest.sourceSessionId) &&
-      matchingLatest.sourceSessionId === latestSession.id;
-    const hasNewerTimestamp = latestSessionAt > baselineTime;
-    const newSessions = sessions.filter(
-      (s) =>
-        (s.finishedAt || s.startedAt || 0) > baselineTime &&
-        s.id !== matchingLatest.sourceSessionId
+    const pendingSessions = selectPendingIncrementalSessions(
+      sessions,
+      historyList
     );
+    const pendingQuestions = pendingSessions.reduce(
+      (sum, s) => sum + (s.totalQuestions || s.records.length || 0),
+      0
+    );
+    const pendingIds = pendingSessions.map((s) => s.id);
+    const newestPending = pendingSessions[pendingSessions.length - 1];
 
-    const hasUnanalyzedLatest =
-      matchingLatest.sourceSessionId
-        ? !isSameSession
-        : hasNewerTimestamp ||
-          (typeof matchingLatest.sourceSessionCount === 'number' &&
-            totalSessions > matchingLatest.sourceSessionCount);
-
-    if (hasUnanalyzedLatest) {
-      const count = newSessions.length > 0 ? newSessions.length : 1;
-      const qs =
-        newSessions.length > 0
-          ? newSessions.reduce(
-              (sum, s) => sum + (s.totalQuestions || s.records.length || 0),
-              0
-            )
-          : latestQuestions;
+    if (pendingSessions.length > 0 && newestPending) {
       return {
         canGenerateNew: true,
         canOverwrite: false,
-        reason: 'has_new_practice',
+        reason: matchingLatest ? 'has_new_practice' : 'first_diagnosis',
         scope,
-        targetSessionId: latestSession.id,
-        targetSessionQuestions: latestQuestions,
-        newSessionsCount: count,
-        newQuestionsCount: qs,
+        targetSessionId: newestPending.id,
+        targetSessionQuestions: pendingQuestions,
+        pendingSessionIds: pendingIds,
+        newSessionsCount: pendingSessions.length,
+        newQuestionsCount: pendingQuestions,
         totalSessions,
         totalQuestions,
         latestSessionAt,
-        hint: `最近一组新练习尚未分析（本组 ${latestQuestions} 题），将仅压缩上传本组与精简基线变化。`,
+        hint: `已累计 ${pendingSessions.length} 组未分析训练（共 ${pendingQuestions} 题）。每完成新的一组会继续自动积累，点击下方按钮后再统一发起 AI 诊断。`,
       };
     }
 
@@ -2295,12 +2366,13 @@ export function computeDiagnosisEligibility(
       scope,
       targetSessionId: latestSession.id,
       targetSessionQuestions: latestQuestions,
+      pendingSessionIds: [],
       newSessionsCount: 0,
       newQuestionsCount: 0,
       totalSessions,
       totalQuestions,
       latestSessionAt,
-      hint: '最近一组练习已完成单次分析；完成下一组练习后可生成新档案，或使用“覆盖重算”刷新本组分析。',
+      hint: '当前已完成的训练均已纳入累计分析；继续完成下一组练习后将开始新一轮积累，或使用“覆盖重算”刷新上次累计分析。',
     };
   }
 
@@ -2374,4 +2446,253 @@ export function computeDiagnosisEligibility(
     latestSessionAt,
     hint: '自上次全部复盘后尚无新的训练记录；完成新练习后可再次归档，或使用“覆盖重算”刷新总结。',
   };
+}
+
+// ---------------------------------------------------------------------------
+// Daily Practice Check-in Engine (Pure & Deterministic)
+// ---------------------------------------------------------------------------
+
+export type CheckinDayStatus = 'none' | 'practiced' | 'checked_in' | 'goal_met';
+
+export interface CheckinDaySummary {
+  dateKey: string;
+  sessions: SessionRecord[];
+  sessionsCount: number;
+  questions: number;
+  correctCount: number;
+  accuracyPct: number;
+  avgMs: number;
+  dailyTarget: number;
+  isGoalMet: boolean;
+  isCheckedIn: boolean;
+  status: CheckinDayStatus;
+  checkedInAt?: number;
+  note?: string;
+}
+
+export interface CalendarDayCell {
+  dateKey: string;
+  dayNumber: number;
+  inCurrentMonth: boolean;
+  isToday: boolean;
+  isFuture: boolean;
+  summary: CheckinDaySummary;
+}
+
+export interface CheckinSummary {
+  todayKey: string;
+  today: CheckinDaySummary;
+  currentStreak: number;
+  longestStreak: number;
+  totalCheckinDays: number;
+  totalPracticeDays: number;
+  dayMap: Record<string, CheckinDaySummary>;
+  recent7Days: CheckinDaySummary[];
+}
+
+export function toLocalDateKey(input: number | Date): string {
+  const d = typeof input === 'number' ? new Date(input) : input;
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function shiftLocalDateKey(dateKey: string, deltaDays: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, (d || 1) + deltaDays, 12, 0, 0, 0);
+  return toLocalDateKey(dt);
+}
+
+function createEmptyDaySummary(
+  dateKey: string,
+  dailyTarget: number
+): CheckinDaySummary {
+  return {
+    dateKey,
+    sessions: [],
+    sessionsCount: 0,
+    questions: 0,
+    correctCount: 0,
+    accuracyPct: 0,
+    avgMs: 0,
+    dailyTarget,
+    isGoalMet: false,
+    isCheckedIn: false,
+    status: 'none',
+  };
+}
+
+/**
+ * Compute daily practice check-in summaries, current streak, longest streak, and 7-day strip.
+ * A day counts as checked in if the user met the daily question target OR explicitly checked in.
+ */
+export function computeCheckinSummary(
+  sessions: SessionRecord[],
+  checkins: Record<string, DailyCheckinRecord> = {},
+  dailyTarget = 20,
+  nowMs = Date.now()
+): CheckinSummary {
+  const safeTarget = Math.max(1, Math.round(dailyTarget || 20));
+  const todayKey = toLocalDateKey(nowMs);
+
+  const groupedSessions = new Map<string, SessionRecord[]>();
+  for (const s of sessions) {
+    const key = toLocalDateKey(s.finishedAt || s.startedAt || nowMs);
+    const list = groupedSessions.get(key);
+    if (list) {
+      list.push(s);
+    } else {
+      groupedSessions.set(key, [s]);
+    }
+  }
+
+  const allKeys = new Set<string>([
+    todayKey,
+    ...groupedSessions.keys(),
+    ...Object.keys(checkins),
+  ]);
+
+  const dayMap: Record<string, CheckinDaySummary> = {};
+  for (const key of allKeys) {
+    const daySessions = [...(groupedSessions.get(key) ?? [])].sort(
+      (a, b) => (b.finishedAt || b.startedAt) - (a.finishedAt || a.startedAt)
+    );
+    const questions = daySessions.reduce(
+      (sum, s) => sum + (s.totalQuestions || s.records.length || 0),
+      0
+    );
+    const correctCount = daySessions.reduce(
+      (sum, s) => sum + (s.correctCount || 0),
+      0
+    );
+    const totalDuration = daySessions.reduce(
+      (sum, s) =>
+        sum +
+        (s.records.length > 0
+          ? s.records.reduce((rSum, r) => rSum + r.durationMs, 0)
+          : s.avgMs * (s.totalQuestions || 0)),
+      0
+    );
+    const accuracyPct =
+      questions > 0 ? Math.round((correctCount / questions) * 100) : 0;
+    const avgMs = questions > 0 ? Math.round(totalDuration / questions) : 0;
+    const manual = checkins[key];
+    const isGoalMet = questions >= safeTarget;
+    const isCheckedIn = isGoalMet || Boolean(manual);
+
+    let status: CheckinDayStatus = 'none';
+    if (isGoalMet) status = 'goal_met';
+    else if (manual) status = 'checked_in';
+    else if (questions > 0) status = 'practiced';
+
+    dayMap[key] = {
+      dateKey: key,
+      sessions: daySessions,
+      sessionsCount: daySessions.length,
+      questions,
+      correctCount,
+      accuracyPct,
+      avgMs,
+      dailyTarget: safeTarget,
+      isGoalMet,
+      isCheckedIn,
+      status,
+      ...(manual?.checkedInAt
+        ? { checkedInAt: manual.checkedInAt }
+        : isGoalMet && daySessions[0]
+          ? { checkedInAt: daySessions[0].finishedAt || daySessions[0].startedAt }
+          : {}),
+      ...(manual?.note ? { note: manual.note } : {}),
+    };
+  }
+
+  const checkedInKeys = Object.values(dayMap)
+    .filter((d) => d.isCheckedIn)
+    .map((d) => d.dateKey)
+    .sort();
+  const checkedInSet = new Set(checkedInKeys);
+
+  // Current streak: count backward from today if checked in today, else from yesterday
+  let currentStreak = 0;
+  let cursor = checkedInSet.has(todayKey)
+    ? todayKey
+    : shiftLocalDateKey(todayKey, -1);
+  while (checkedInSet.has(cursor)) {
+    currentStreak += 1;
+    cursor = shiftLocalDateKey(cursor, -1);
+  }
+
+  // Longest streak across all checked-in dates
+  let longestStreak = 0;
+  let run = 0;
+  let prevKey: string | null = null;
+  for (const key of checkedInKeys) {
+    if (prevKey && shiftLocalDateKey(prevKey, 1) === key) {
+      run += 1;
+    } else {
+      run = 1;
+    }
+    if (run > longestStreak) longestStreak = run;
+    prevKey = key;
+  }
+
+  const totalCheckinDays = checkedInKeys.length;
+  const totalPracticeDays = Object.values(dayMap).filter(
+    (d) => d.questions > 0
+  ).length;
+
+  const recent7Days: CheckinDaySummary[] = [];
+  for (let offset = -6; offset <= 0; offset += 1) {
+    const key = shiftLocalDateKey(todayKey, offset);
+    recent7Days.push(dayMap[key] ?? createEmptyDaySummary(key, safeTarget));
+  }
+
+  return {
+    todayKey,
+    today: dayMap[todayKey] ?? createEmptyDaySummary(todayKey, safeTarget),
+    currentStreak,
+    longestStreak,
+    totalCheckinDays,
+    totalPracticeDays,
+    dayMap,
+    recent7Days,
+  };
+}
+
+/**
+ * Build a Monday-first calendar grid for a given year & 0-based month index.
+ */
+export function buildMonthlyCalendar(
+  year: number,
+  monthIndex0: number,
+  dayMap: Record<string, CheckinDaySummary>,
+  todayKey: string,
+  dailyTarget = 20
+): CalendarDayCell[] {
+  const firstDay = new Date(year, monthIndex0, 1, 12, 0, 0, 0);
+  const daysInMonth = new Date(year, monthIndex0 + 1, 0, 12, 0, 0, 0).getDate();
+  // Monday-first offset: Sun(0) -> 6, Mon(1) -> 0, ... Sat(6) -> 5
+  const startOffset = (firstDay.getDay() + 6) % 7;
+  const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+
+  const cells: CalendarDayCell[] = [];
+  for (let i = 0; i < totalCells; i += 1) {
+    const dt = new Date(year, monthIndex0, 1 - startOffset + i, 12, 0, 0, 0);
+    const dateKey = toLocalDateKey(dt);
+    const inCurrentMonth =
+      dt.getFullYear() === year && dt.getMonth() === monthIndex0;
+    const summary = dayMap[dateKey] ?? createEmptyDaySummary(dateKey, dailyTarget);
+
+    cells.push({
+      dateKey,
+      dayNumber: dt.getDate(),
+      inCurrentMonth,
+      isToday: dateKey === todayKey,
+      isFuture: dateKey > todayKey,
+      summary,
+    });
+  }
+
+  return cells;
 }
