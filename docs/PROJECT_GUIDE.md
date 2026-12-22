@@ -1,7 +1,7 @@
 # Numa AI 开发快速预览与架构指南
 
 > **用途**：供 AI 编程助手与后续开发者快速建立全局上下文，避免每次改动都重新通读 2 万行源码。  
-> **当前版本**：`v1.2.6`（基于功能提交 `90daba3` 发版，总计约 20,187 行代码/配置；[`README.md`](../README.md) 仅保留面向用户的最新状态）。
+> **当前版本**：`v1.2.6`（基于最新功能提交 `7717668` 同步，[`README.md`](../README.md) 仅保留面向用户的最新状态）。
 
 ## 0. AI 快速预览（30 秒上下文）
 
@@ -14,9 +14,10 @@
   1. **精确算术**：L5/L6 出题、权重归一化、答案校验与错因分类必须走 `decimal.js`；除法必须逆向生成保证有限整除；表达式乘除符号必须是 Unicode `×` 与 `÷`。
   2. **AI 思考档位保真**：`resolveTaskThinkingMode` **禁止**静默降级用户显式选择的档位（`minimal`/`low`/`medium`/`high`/`max`）；**唯一例外**是 DeepSeek 处于默认 `'auto'` 时返回 `'off'` 以防跑满 64K 默认额度。
   3. **Capacitor 工程不在仓库内**：没有本地 `android/` 目录，`NumaHttpPlugin.java` 与 `MainActivity.java` 均在 `.github/workflows/build-apk.yml` 中动态生成，且 `CapacitorHttp.enabled` 必须保持 `false` 以兼容 Karing TUN。
-  4. **无 URL 路由 / 无 Portal 弹窗**：所有视图通过 `App.tsx` 的 `TAB_ORDER`（5 个常驻 keep-alive 标签页）和 `activeDrill` 全屏接管驱动；增删主 Tab 必须同步改 `src/App.tsx` 与 `src/components/BottomNav.tsx`（`grid-cols-*` 与胶囊宽度）。
+  4. **无 URL 路由（仅 2 处 Portal 底部抽屉）**：所有视图通过 `App.tsx` 的 `TAB_ORDER`（5 个常驻 keep-alive 标签页）和 `activeDrill` 全屏接管驱动；增删主 Tab 必须同步改 `src/App.tsx` 与 `src/components/BottomNav.tsx`（`grid-cols-*` 与胶囊宽度）。因 `.numa-tab-panel` 使用 `transform` 创建了包含块，覆盖底部导航的底部抽屉（`PlanView` 诊断参数抽屉、`CoachPanel` 全部 23 题型抽屉）必须通过 `createPortal(..., document.body)` 渲染。
   5. **双写持久化与密钥安全**：`saveNumaState` 同步写 `localStorage` 并异步镜像 IndexedDB；`ActiveDrillDraft` 仅存 `localStorage`（24h 过期）；导出备份默认清空 `apiKey` 且始终剥离 `lastVerified`。
   6. **发版规范**：改动准备发布 APK 时，同步递增 `package.json` 的 `version` 与 `src/components/SettingsView.tsx` 的兜底版本字符串；推送 `main` 后仅当 `v<version>` Release 不存在时才会自动构建发布。
+  7. **双文档同步**：任何涉及功能、界面布局、数据模型或架构不变量的修改，提交时必须同步更新 `README.md` 与 `docs/PROJECT_GUIDE.md`。
 - **改东西直接看**：[§11 常见修改定位速查表](#11-常见修改定位速查表cookbook) 与 [§12 已知边界情况](#12-已知边界情况轻微漂移与待补测项)。
 
 ---
@@ -52,7 +53,7 @@ Numa/
 └── src/
     ├── main.tsx                       # (5行) React 挂载入口
     ├── vite-env.d.ts                  # (2行) __APP_VERSION__ 类型声明
-    ├── index.css                      # (530行) 设计 Token、双主题、表面质感、过渡与动效类
+    ├── index.css                      # (612行) 设计 Token、矮屏密度变量(<=720px)、双主题、表面质感、过渡与动效类
     ├── App.tsx                        # (1078行) 根状态、冷启动 IDB 恢复、5 Tab keep-alive 与全部业务回调
     ├── types/
     │   └── numa.ts                    # (320行) 全局纯类型定义与数据结构字典
@@ -67,18 +68,18 @@ Numa/
     │   ├── haptics.ts                 # (53行) Capacitor Haptics / navigator.vibrate 触感回退
     │   └── numa.test.ts               # (1614行) 32 个核心单元测试
     └── components/
-        ├── BottomNav.tsx              # (130行) 5 栏磨砂底部导航、弹簧指示器与角标
+        ├── BottomNav.tsx              # (133行) 5 栏磨砂底部导航（响应 --numa-nav-h）、弹簧指示器与角标
         ├── SegmentedPager.tsx         # (149行) 通用分段胶囊切换器（支持方向键）
-        ├── PagedViewport.tsx          # (121行) keep-alive 子分页容器（保留滚动位置）
-        ├── ListPager.tsx              # (118行) usePagination Hook 与紧凑翻页器
+        ├── PagedViewport.tsx          # (122行) keep-alive 子分页弹性列容器（flex-col，保留滚动位置）
+        ├── ListPager.tsx              # (179行) useAutoPageSize / usePagination Hook 与紧凑翻页器
         ├── TrainView.tsx              # (393行) 训练页（今日专注 / L1–L6 阶梯自由练）
-        ├── CheckinView.tsx            # (659行) 打卡页（今日进度、7日条、月历、手动补签与备注）
+        ├── CheckinView.tsx            # (551行) 打卡页（页头内联连续天数、今日卡、月历内嵌当日详情与 2 条分页）
         ├── DrillSession.tsx           # (926行) 全屏做题接管页（轨迹追踪、后台暂停、三页结算）
         ├── NumericKeypad.tsx          # (189行) 4 列定制数字键盘（含跳过/确认双态）
-        ├── PlanView.tsx               # (958行) 计划页（当前阶段 / AI 诊断 / 技巧课堂）
-        ├── CoachPanel.tsx             # (945行) AI 技巧课堂（离线锦囊 / AI 精讲 / 教练追问）
-        ├── StatsView.tsx              # (1032行) 统计页（总览 / 习惯 / 题型 / 复盘）
-        └── SettingsView.tsx           # (1428行) 设置页（常规 / AI / 网络 / 数据）
+        ├── PlanView.tsx               # (1131行) 计划页（单行页头、紧凑操作条 + Portal 参数抽屉、单条口诀轮播）
+        ├── CoachPanel.tsx             # (914行) AI 技巧课堂（单行推荐芯片 + Portal 23 题型抽屉、可折叠避坑、内滚正文）
+        ├── StatsView.tsx              # (1069行) 统计页（单行页头、1×4 KPI、flex-1 走势图、全列表自适应分页）
+        └── SettingsView.tsx           # (1435行) 设置页（单行页头、AI 页同行左右排布与高级设置折叠区）
 ```
 
 ---
@@ -131,7 +132,7 @@ flowchart TD
 
 ### 页面路由与全屏接管模型
 
-项目**不使用 URL 路由**，也**没有 Portal 弹窗**，全部交互由 `App.tsx` 的状态驱动：
+项目**不使用 URL 路由**，全部主视图由 `App.tsx` 的状态驱动（仅 `PlanView` 诊断参数抽屉与 `CoachPanel` 全部题型抽屉使用 `createPortal(..., document.body)` 覆盖底部导航）：
 
 ```mermaid
 flowchart LR
@@ -385,30 +386,31 @@ interface NumaState {
 
 - `TAB_ORDER = ['train', 'checkin', 'plan', 'stats', 'settings']`（`src/App.tsx:68`）。
 - 5 个主页面**全量预挂载**于 `<main>`，通过 `.numa-tab-panel[data-state="active|before|after"]` 实现 ±24px / `scale(0.985)` 方向性水平交错滑移，切换不丢失状态与滚动位置。
-- `BottomNav.tsx`：5 等分磨砂胶囊（`grid-cols-5`, 指示器宽度 `20%`），带弹簧动效：
+- `BottomNav.tsx`：5 等分磨砂胶囊（`grid-cols-5`, 指示器宽度 `20%`），高度绑定 `--numa-nav-h`（默认 `58px`，`≤720px` 矮屏收至 `50px`），带弹簧动效：
   - `打卡`：今日已打卡显示翡翠绿圆点。
   - `计划`：诊断运行/完成/报错显示状态圆点，否则若有 `pendingAnalysisCount > 0` 显示钴蓝数字角标（封顶 `99+`）。
   - `统计`：若有待消灭复刷队列显示玫红数字角标。
-- `PagedViewport.tsx`：子分页 keep-alive 双层叠加容器（`swipeEnabled` 默认 `false`，目前各页面均通过 `SegmentedPager` 或按钮切换，未开启横向滑动）。
-- `ListPager.tsx`：`usePagination(items, pageSize, resetKey)` + 紧凑翻页条（总页数 ≤ 6 时展示圆点指示）。
+- `PagedViewport.tsx`：子分页 keep-alive 弹性列叠加容器（`flex flex-col`，`swipeEnabled` 默认 `false`，目前各页面均通过 `SegmentedPager` 或按钮切换，未开启横向滑动）。
+- `ListPager.tsx`：`useAutoPageSize(containerRef, rowHeight, options)`（基于 `ResizeObserver` 监听固定高度外框计算每页条数）+ `usePagination(items, pageSize, resetKey)` + 支持 `compact` 模式的翻页条（总页数 ≤ 6 时展示圆点指示）。
 
 ### 8.2 各页面职责与子分页一览
 
 | 组件 | 子分页 / 关键区域 | 核心交互与注意事项 |
 | --- | --- | --- |
 | **`TrainView`** | `focus`（今日专注）/ `levels`（阶梯自由练） | 未摸底引导 20 题摸底或跳过；已摸底展示计划进度与复刷队列入口；自由练支持 `10/15/20` 题量与 L1–L6 卡片（弱项倾角加权）。 |
-| **`CheckinView`**（新增） | 单视图滚动（`PagedViewport`） | 今日达标自动打卡/手动补签卡片（含备注输入，UI `maxLength=80`）、近 7 日节奏条（点击联动月历）、连续/最长/累计 3 指标条、周一开头月历、选中日期明细与轮次列表。 |
+| **`CheckinView`** | 单屏双卡布局（`PagedViewport`） | 页头副标题内联展示 `连续/最长/累计` 天数；今日达标自动打卡/手动补签卡片（已移除重复的 7 日条，含备注输入 `maxLength=80`）；月历标题行合并图例，格高随屏高自动切换（`.numa-cal-cell`），选中日期详情与场次列表内嵌于月历卡底部（每页最多 2 条带分页）。 |
 | **`DrillSession`** | 作答态 / 结算三页（`summary`/`mistakes`/`traces`） | `visibilitychange` 后台自动暂停单题计时；草稿实时落盘；每题采集最多 30 步 `inputPath`；正确 `180ms` / 错误 `680ms` 延迟切题；桌面监听 `0-9 . Backspace Escape Enter`；结算支持跳转「前往 AI 累计分析与计划」及单题「学技巧」。 |
 | **`NumericKeypad`** | 4 列定制键帽 | `autoJudge && !hasValue` 时确认键变为「跳过」；有值时显示「提交/确认」。 |
-| **`PlanView`** | `stage` / `diagnosis` / `coach` | 诊断页包含连通验证、动态思考深度、**累计分析 / 全部复盘**双模式与 Token 预估、覆盖重算按钮，以及报告（核心与口诀 / 习惯与复盘）与归档列表（`pageSize=3`）。 |
-| **`CoachPanel`** | `guide`（离线锦囊）/ `lesson`（AI 精讲）/ `chat`（追问） | 顶部 AI 推荐 Top 3 与自研 6 阶折叠 23 题型选择器；精讲页分「拆解思路 / 即学即练（可展开答案）」；追问页绑定 `activeLesson.id`。 |
-| **`StatsView`** | `overview` / `habits` / `tags` / `review` | 总览含 Recharts 图表；习惯页展示做题风格、P50/P90、疲劳度与错因 Top 3；题型页按 L1–L6 或薄弱筛选（`pageSize=5`）；复盘页分 `queue`/`mistakes`/`sessions`（均分页）。 |
-| **`SettingsView`** | `general` / `ai` / `network` / `data` | AI 页在 `isVisible` 且密钥≥16 位时防抖 750ms 自动拉取模型列表（跳过豆包）；网络页内置 Karing/Clash/v2rayNG 预设与「一键网络诊断」；数据页含双步内联确认的清空记录与恢复出厂。 |
+| **`PlanView`** | `stage` / `diagnosis` / `coach` | 单行页头合并分段胶囊与右侧上下文按钮（`coach` 页显示 `推荐` 刷新按钮，其余显示模型设置入口）。诊断页收为双行操作条（参数芯片 `● Gemini · 思考:默认 · 累计分析(N组) ▾` + 主按钮与 `ⓘ` 说明切换）；完整参数（测连通、7 档思考深度、分析模式、覆盖重算）在 `createPortal` 底部抽屉中调整；推荐芯片单行横滑；口诀改为 `1/N ‹ ›` 单条切换；归档列表接入 `useAutoPageSize`。 |
+| **`CoachPanel`** | `guide`（离线锦囊）/ `lesson`（AI 精讲）/ `chat`（追问） | 顶部收为单行横向推荐芯片（`首要`/`重点`/`巩固`）+ `全部 ▾` 按钮（打开 `createPortal` 6 阶 23 题型底部抽屉）；推荐理由下移至内容卡标题下方；「常见避坑」支持折叠且在 `≤720px` 矮屏默认收起；锦囊/精讲/追问正文均在 `flex-1 min-h-0` 卡片内滚动，底部主按钮固定。 |
+| **`StatsView`** | `overview` / `habits` / `tags` / `review` | 单行页头合并分段胶囊与右侧定级徽章。总览采用 1×4 紧凑 KPI 条 + `flex-1 min-h-[120px]` 弹性走势图（原副标题并入走势卡）；习惯页指标卡与内滚洞察/错因；题型页按 L1–L6 或薄弱筛选，题型与复盘三子页（`queue`/`mistakes`/`sessions`）全部接入 `useAutoPageSize` 与内滚兜底。 |
+| **`SettingsView`** | `general` / `ai` / `network` / `data` | 单行页头合并分段胶囊。AI 页移除冗余标题并折叠提示为 `ⓘ`，`服务商`/`API Key`/`模型名` 改为标签与输入同行左右排布，思考深度收进「高级设置」折叠区（标题展示当前档位徽章）；在 `isVisible` 且密钥≥16 位时防抖 750ms 自动拉取模型列表（跳过豆包）；网络页内置 Karing/Clash/v2rayNG 预设与「一键网络诊断」；数据页含双步内联确认的清空记录与恢复出厂。 |
 
 ### 8.3 视觉 Token 与动效（`src/index.css`）
 
 - 浅色背景 `#F8F9FB`（外框 `#EFEFF2`）；深色背景 OLED 纯黑 `#000000`（外框 `#050507`）。
 - 强调色：钴蓝 `#2563EB`（深 `#60A5FA` / `#3B82F6`）、翡翠绿（达标/打卡）、玫红（错题/警告）、琥珀黄（慢题/犹豫）。
+- 响应式垂直密度变量（默认 / `@media (max-height: 720px)`）：`--numa-pad-x`、`--numa-pad-card`、`--numa-pad-card-sm`、`--numa-gap-stack`、`--numa-btn-h`、`--numa-btn-h-sm`、`--numa-pt-safe`、`--numa-pb-safe`、`--numa-nav-h`（`58px` → `50px`）；配套工具类：`.numa-px`、`.numa-card-pad`、`.numa-card-pad-sm`、`.numa-stack`、`.numa-btn-h`、`.numa-btn-h-sm`、`.numa-vp-content`、`.numa-cal-cell`（`2rem` → `1.75rem`）、`.numa-hide-short`、`.no-scrollbar`。
 - 核心动效类：`.numa-tab-panel`、`.numa-page-layer`、`.numa-collapse[data-open]`（grid-row `0fr↔1fr` 展开）、`.numa-caret`、`.numa-shake`、`.numa-digit-pop`、`.numa-question-in`、`.numa-press`。全局支持 `prefers-reduced-motion: reduce`。
 
 ---
@@ -453,7 +455,7 @@ interface NumaState {
 | 新增本机代理端口预设 | `.github/workflows/build-apk.yml`（`LOCAL_PROXY_PRESETS`）+ `src/components/SettingsView.tsx`（快捷预设按钮） | 若改原生插件，需发新版 APK 才会生效 |
 | 调整做题计分、延迟或后台暂停 | `src/components/DrillSession.tsx`（`commitAttempt`、`visibilitychange`、草稿保存） | 按键路径上限目前为 `30` 步 |
 | 调整卡片质感、深色配色或切页动效 | `src/index.css`（`.numa-*`、缓动变量） | 检查浅色/OLED 黑双模式及 `prefers-reduced-motion` |
-| 发布新版 Android APK | `npm version patch/minor --no-git-tag-version` + 更新 `README.md` 更新日志 → 推送至 `main` | CI 仅当 `v<version>` Release 不存在时才会发布 |
+| 发布新版 Android APK | `npm version patch/minor --no-git-tag-version` + 同步更新 `README.md` 与 `docs/PROJECT_GUIDE.md` → 推送至 `main` | CI 仅当 `v<version>` Release 不存在时才会发布 |
 
 ---
 
