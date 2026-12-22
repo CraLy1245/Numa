@@ -1,7 +1,7 @@
 # Numa AI 开发快速预览与架构指南
 
 > **用途**：供 AI 编程助手与后续开发者快速建立全局上下文，避免每次改动都重新通读 2 万行源码。  
-> **当前版本**：`v1.2.6`（基于最新功能提交 `7717668` 同步，[`README.md`](../README.md) 仅保留面向用户的最新状态）。
+> **当前版本**：`v1.2.7`（基于最新功能提交 `d38b57d` 同步，[`README.md`](../README.md) 仅保留面向用户的最新状态）。
 
 ## 0. AI 快速预览（30 秒上下文）
 
@@ -16,7 +16,7 @@
   3. **Capacitor 工程不在仓库内**：没有本地 `android/` 目录，`NumaHttpPlugin.java` 与 `MainActivity.java` 均在 `.github/workflows/build-apk.yml` 中动态生成，且 `CapacitorHttp.enabled` 必须保持 `false` 以兼容 Karing TUN。
   4. **无 URL 路由（仅 3 处 Portal 底部抽屉）**：所有视图通过 `App.tsx` 的 `TAB_ORDER`（5 个常驻 keep-alive 标签页）和 `activeDrill` 全屏接管驱动；增删主 Tab 必须同步改 `src/App.tsx` 与 `src/components/BottomNav.tsx`（`grid-cols-*` 与胶囊宽度）。因 `.numa-tab-panel` 使用 `transform` 创建了包含块，覆盖底部导航的底部抽屉与顶部提示（`PlanView` 诊断参数抽屉、`CoachPanel` 全部 23 题型抽屉、`BadgeEmblem` 徽章墙抽屉与 `CheckinView` 升级提示）必须通过 `createPortal(..., document.body)` 渲染。
   5. **双写持久化与密钥安全**：`saveNumaState` 同步写 `localStorage` 并异步镜像 IndexedDB；`ActiveDrillDraft` 仅存 `localStorage`（24h 过期）；导出备份默认清空 `apiKey` 且始终剥离 `lastVerified`。
-  6. **发版规范**：改动准备发布 APK 时，同步递增 `package.json` 的 `version` 与 `src/components/SettingsView.tsx` 的兜底版本字符串；推送 `main` 后仅当 `v<version>` Release 不存在时才会自动构建发布。
+  6. **发版规范（每次推送必递增版本号）**：**每次上传/推送 `main` 时**，必须同步递增 `package.json` 的 `version`、`src/components/SettingsView.tsx` 的兜底版本字符串，以及 `README.md` / `docs/PROJECT_GUIDE.md` 中的当前版本标注；推送 `main` 后仅当 `v<version>` Release 不存在时才会自动构建发布 APK。
   7. **双文档同步**：任何涉及功能、界面布局、数据模型或架构不变量的修改，提交时必须同步更新 `README.md` 与 `docs/PROJECT_GUIDE.md`。
 - **改东西直接看**：[§11 常见修改定位速查表](#11-常见修改定位速查表cookbook) 与 [§12 已知边界情况](#12-已知边界情况轻微漂移与待补测项)。
 
@@ -42,9 +42,9 @@
 
 ```text
 Numa/
-├── README.md                          # 面向用户的最新状态说明（v1.2.6，不含历史更新日志）
+├── README.md                          # 面向用户的最新状态说明（v1.2.7，不含历史更新日志）
 ├── docs/PROJECT_GUIDE.md              # 本文档：AI 开发快速预览与完整架构手册
-├── package.json                       # 版本号(1.2.6)、脚本与依赖
+├── package.json                       # 版本号(1.2.7)、脚本与依赖
 ├── vite.config.ts                     # __APP_VERSION__ 注入、Tailwind、react/lucide 预打包、DISABLE_HMR
 ├── index.html                         # PWA meta、theme-color、Google Fonts
 ├── public/                            # favicon.svg、icon-192/512、apple-touch-icon、manifest.webmanifest
