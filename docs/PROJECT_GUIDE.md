@@ -1,0 +1,464 @@
+# Numa AI 开发快速预览与架构指南
+
+> **用途**：供 AI 编程助手与后续开发者快速建立全局上下文，避免每次改动都重新通读 2 万行源码。  
+> **当前版本**：`v1.2.5`（基于功能提交 `90daba3` 发版，总计约 20,187 行代码/配置；[`README.md`](../README.md) 仅保留面向用户的最新状态）。
+
+## 0. AI 快速预览（30 秒上下文）
+
+- **定位**：离线优先的极简个人口算速成训练应用（Web / PWA + Capacitor 8 Android APK），核心是纯本地 `decimal.js` 出题与统计分析，AI 为可选诊断/微课/追问增强。
+- **验证命令**：
+  - 类型检查：`npm run lint`（`tsc --noEmit`）
+  - 单元测试：`npx tsx --test src/engine/numa.test.ts`（32 个 `node:test` 用例）
+  - 生产构建：`npm run build`（自动从 `package.json` 注入 `__APP_VERSION__`）
+- **绝对不要破坏的核心不变量（Hard Invariants）**：
+  1. **精确算术**：L5/L6 出题、权重归一化、答案校验与错因分类必须走 `decimal.js`；除法必须逆向生成保证有限整除；表达式乘除符号必须是 Unicode `×` 与 `÷`。
+  2. **AI 思考档位保真**：`resolveTaskThinkingMode` **禁止**静默降级用户显式选择的档位（`minimal`/`low`/`medium`/`high`/`max`）；**唯一例外**是 DeepSeek 处于默认 `'auto'` 时返回 `'off'` 以防跑满 64K 默认额度。
+  3. **Capacitor 工程不在仓库内**：没有本地 `android/` 目录，`NumaHttpPlugin.java` 与 `MainActivity.java` 均在 `.github/workflows/build-apk.yml` 中动态生成，且 `CapacitorHttp.enabled` 必须保持 `false` 以兼容 Karing TUN。
+  4. **无 URL 路由 / 无 Portal 弹窗**：所有视图通过 `App.tsx` 的 `TAB_ORDER`（5 个常驻 keep-alive 标签页）和 `activeDrill` 全屏接管驱动；增删主 Tab 必须同步改 `src/App.tsx` 与 `src/components/BottomNav.tsx`（`grid-cols-*` 与胶囊宽度）。
+  5. **双写持久化与密钥安全**：`saveNumaState` 同步写 `localStorage` 并异步镜像 IndexedDB；`ActiveDrillDraft` 仅存 `localStorage`（24h 过期）；导出备份默认清空 `apiKey` 且始终剥离 `lastVerified`。
+  6. **发版规范**：改动准备发布 APK 时，同步递增 `package.json` 的 `version` 与 `src/components/SettingsView.tsx` 的兜底版本字符串；推送 `main` 后仅当 `v<version>` Release 不存在时才会自动构建发布。
+- **改东西直接看**：[§11 常见修改定位速查表](#11-常见修改定位速查表cookbook) 与 [§12 已知边界情况](#12-已知边界情况轻微漂移与待补测项)。
+
+---
+
+## 1. 项目概览与技术栈
+
+**Numa** 是一款极简个人口算速成训练应用，同时以 Web/PWA 与 Android APK（Capacitor 8）形态发布。核心特点是**完全本地化的毫秒级高精度出题与统计引擎**，结合**可选的多模型 AI 薄弱点诊断、个性化速算微课与多轮追问**。
+
+| 维度 | 选型 / 关键信息 |
+| --- | --- |
+| **前端框架** | React `19.0.1` + TypeScript `7.0.2` + Vite `8.3.0` |
+| **样式与图标** | Tailwind CSS `4.3.3`（`@tailwindcss/vite`）+ `lucide-react` |
+| **图表** | Recharts `3.11.3`（正确率面积图、耗时柱状图） |
+| **高精度算术** | `decimal.js` `10.6.0`（全 L5/L6 生成、权重归一化、答案校验与错因分类） |
+| **测试框架** | Node 内置 `node:test` + `node:assert/strict`（通过 `npx tsx --test src/engine/numa.test.ts` 运行，共 32 个用例） |
+| **Android 打包** | Capacitor 8（**仓库不提交 `android/` 目录**，由 GitHub Actions 动态生成并注入图标、Manifest 补丁、原生插件 `NumaHttpPlugin.java` 及 Release 签名） |
+| **字体** | `Plus Jakarta Sans` + 中文字体回退；数字与公式使用 `JetBrains Mono` |
+| **主题** | 浅色模式 + OLED 纯黑（`#000000`）深色模式，通过 `<html class="dark">` 驱动 |
+| **版本号注入** | `vite.config.ts` 读取 `package.json` 注入全局常量 `__APP_VERSION__` |
+
+### 目录与文件清单
+
+```text
+Numa/
+├── README.md                          # 面向用户的最新状态说明（v1.2.5，不含历史更新日志）
+├── docs/PROJECT_GUIDE.md              # 本文档：AI 开发快速预览与完整架构手册
+├── package.json                       # 版本号(1.2.5)、脚本与依赖
+├── vite.config.ts                     # __APP_VERSION__ 注入、Tailwind、react/lucide 预打包、DISABLE_HMR
+├── index.html                         # PWA meta、theme-color、Google Fonts
+├── public/                            # favicon.svg、icon-192/512、apple-touch-icon、manifest.webmanifest
+├── assets/android/                    # Android 自适应图标 XML 与各 DPI PNG 资源
+├── .github/workflows/build-apk.yml    # (775行) Capacitor 8 构建、NumaHttpPlugin.java 注入、签名与 Release
+└── src/
+    ├── main.tsx                       # (5行) React 挂载入口
+    ├── vite-env.d.ts                  # (2行) __APP_VERSION__ 类型声明
+    ├── index.css                      # (530行) 设计 Token、双主题、表面质感、过渡与动效类
+    ├── App.tsx                        # (1078行) 根状态、冷启动 IDB 恢复、5 Tab keep-alive 与全部业务回调
+    ├── types/
+    │   └── numa.ts                    # (320行) 全局纯类型定义与数据结构字典
+    ├── engine/
+    │   ├── tagCatalog.ts              # (249行) L1–L6 与 23 个细分题型静态目录
+    │   ├── mathEngine.ts              # (691行) decimal.js 出题、Hamilton 分层、反扎堆、去重与校验
+    │   ├── techniques.ts              # (272行) 全 23 题型离线速算锦囊（纯静态数据）
+    │   ├── analytics.ts               # (2698行) 错因分类、EB 掌控度、多轮复盘、双模式压缩、增量判定与打卡引擎
+    │   ├── aiService.ts               # (4171行) 8 家预设、思考深度映射、JSON 修复、NumaHttp 桥接与 AI 请求入口
+    │   ├── storage.ts                 # (1002行) localStorage + IndexedDB 双写、数据清洗、备份与 Demo 数据
+    │   ├── sound.ts                   # (95行) Web Audio API 零依赖音效合成
+    │   ├── haptics.ts                 # (53行) Capacitor Haptics / navigator.vibrate 触感回退
+    │   └── numa.test.ts               # (1614行) 32 个核心单元测试
+    └── components/
+        ├── BottomNav.tsx              # (130行) 5 栏磨砂底部导航、弹簧指示器与角标
+        ├── SegmentedPager.tsx         # (149行) 通用分段胶囊切换器（支持方向键）
+        ├── PagedViewport.tsx          # (121行) keep-alive 子分页容器（保留滚动位置）
+        ├── ListPager.tsx              # (118行) usePagination Hook 与紧凑翻页器
+        ├── TrainView.tsx              # (393行) 训练页（今日专注 / L1–L6 阶梯自由练）
+        ├── CheckinView.tsx            # (659行) 打卡页（今日进度、7日条、月历、手动补签与备注）
+        ├── DrillSession.tsx           # (926行) 全屏做题接管页（轨迹追踪、后台暂停、三页结算）
+        ├── NumericKeypad.tsx          # (189行) 4 列定制数字键盘（含跳过/确认双态）
+        ├── PlanView.tsx               # (958行) 计划页（当前阶段 / AI 诊断 / 技巧课堂）
+        ├── CoachPanel.tsx             # (945行) AI 技巧课堂（离线锦囊 / AI 精讲 / 教练追问）
+        ├── StatsView.tsx              # (1032行) 统计页（总览 / 习惯 / 题型 / 复盘）
+        └── SettingsView.tsx           # (1428行) 设置页（常规 / AI / 网络 / 数据）
+```
+
+---
+
+## 2. 模块依赖与运行架构
+
+### 依赖拓扑
+
+```mermaid
+flowchart TD
+    Types["src/types/numa.ts"]
+    Catalog["src/engine/tagCatalog.ts"]
+    Tech["src/engine/techniques.ts"]
+    Sound["src/engine/sound.ts"]
+    Haptics["src/engine/haptics.ts"]
+    Math["src/engine/mathEngine.ts<br/>(+ decimal.js)"]
+    Analytics["src/engine/analytics.ts<br/>(+ decimal.js)"]
+    AI["src/engine/aiService.ts"]
+    Storage["src/engine/storage.ts"]
+    App["src/App.tsx"]
+    Views["src/components/*"]
+
+    Types --> Catalog
+    Types --> Tech
+    Types --> Math
+    Types --> Analytics
+    Types --> AI
+    Types --> Storage
+    Catalog --> Math
+    Catalog --> Analytics
+    Catalog --> AI
+    Catalog --> Storage
+    Math --> Analytics
+    Math --> Storage
+    Tech --> AI
+    Analytics --> AI
+    Analytics --> Storage
+    AI --> Storage
+    Storage --> App
+    Analytics --> App
+    AI --> App
+    Math --> App
+    App --> Views
+    Sound --> Views
+    Haptics --> Views
+    Tech --> Views
+    Analytics --> Views
+    AI --> Views
+```
+
+### 页面路由与全屏接管模型
+
+项目**不使用 URL 路由**，也**没有 Portal 弹窗**，全部交互由 `App.tsx` 的状态驱动：
+
+```mermaid
+flowchart LR
+    Boot["冷启动: loadNumaState()"] --> IDB{"localStorage为空<br/>且 IDB 有备份?"}
+    IDB -- 是 --> Restore["恢复 IDB 状态<br/>然后置 storageReady=true"]
+    IDB -- 否 --> Ready["storageReady=true"]
+    Ready --> Shell{"activeDrill !== null ?"}
+    Shell -- 是 --> Drill["全屏接管: DrillSession<br/>(隐藏 main 与 BottomNav)"]
+    Shell -- 否 --> Main["5 Tab keep-alive 视口<br/>train | checkin | plan | stats | settings"]
+    Main --> Banner["非 plan 页时顶部展示<br/>后台 AI 诊断状态条"]
+```
+
+---
+
+## 3. 核心领域模型（`src/types/numa.ts`）
+
+### 难度与题型（`LevelId` / `TagId`，共 6 阶 23 题型）
+
+- **L1**（20 以内加减，`'integer'`）：`add_20_no_carry`、`add_20_carry`、`sub_20_no_borrow`、`sub_20_borrow`
+- **L2**（100 以内加减，`'integer'`）：`add_100_no_carry`、`add_100_carry`、`sub_100_no_borrow`、`sub_100_borrow`
+- **L3**（表内乘除与整十，`'integer'`）：`mul_table`、`div_table`、`mul_tens`、`div_tens`
+- **L4**（多位数进阶，`'integer'`）：`mul_2x1`、`add_sub_3digit`、`mul_2x2`、`div_multi`
+- **L5**（小数精确运算，`'decimal'`）：`dec_add_sub_1dp`、`dec_mul_int`、`dec_mul_dec_1dp`、`dec_div_exact`
+- **L6**（整数小数混合与两步，`'mixed'`）：`mixed_int_dec_add_sub`、`mixed_int_dec_mul_div`、`mixed_two_step`
+
+### 关键联合类型
+
+- `InputEventKind`: `'digit' | 'decimal' | 'backspace' | 'clear' | 'submit'`
+- `ErrorPatternId`: `'carry_borrow_10' | 'ones_digit_slip' | 'decimal_shift' | 'digit_transposition' | 'incomplete_input' | 'other_calc_error'`
+- `SessionMode`: `'placement' | 'plan' | 'level' | 'mistakes' | 'review'`
+- `ReviewReason`: `'wrong' | 'slow' | 'both'`
+- `ThinkingMode`: `'auto' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'max'`
+- `DiagnosisScope`: `'single'`（**累计分析**）| `'summary'`（**全部复盘**）
+- `ProviderPresetId`: `'gemini' | 'deepseek' | 'qwen' | 'zhipu' | 'kimi' | 'doubao' | 'siliconflow' | 'custom'`
+- `NetworkProxyMode`: `'auto' | 'direct' | 'custom'`
+- UI 分页：
+  - `TabId`: `'train' | 'checkin' | 'plan' | 'stats' | 'settings'`
+  - `PlanSubTab`: `'stage' | 'diagnosis' | 'coach'`
+  - `SettingsSubTab`: `'general' | 'ai' | 'network' | 'data'`
+
+### 核心持久化结构（`NumaState`）
+
+```ts
+interface NumaState {
+  settings: AppSettings;                // 主题、autoJudge、soundFeedback、defaultQuestionCount、networkProxy
+  aiConfig: AIConfig;                   // activeProvider + 8 个 ProviderConfig
+  sessions: SessionRecord[];            // 全量历史练习与逐题 AttemptRecord（含 inputPath）
+  currentPlan: AIStagePlan;             // stage_name、daily_questions、target_accuracy、target_avg_ms、weights
+  diagnoses: AIDiagnosisResult[];       // 新->旧排列；含 scope、sourceSessionId、sourceSessionIds、token/模型证明
+  lessons?: AITechniqueLesson[];        // 最多保留 15 篇微课，内含 chat 多轮追问记录
+  coachRecommendations?: CoachRecommendationState; // AI 推荐攻克题型（最多 5 条）
+  placementCompleted: boolean;
+  estimatedLevel: LevelId;
+  resolvedReviewMap: Record<string, number>;       // expression -> 消灭时间戳（ms）
+  checkins?: Record<string, DailyCheckinRecord>;   // local YYYY-MM-DD -> { dateKey, checkedInAt, note? }
+}
+```
+
+---
+
+## 4. 核心引擎详解
+
+### 4.1 题型目录与离线锦囊（`tagCatalog.ts` / `techniques.ts`）
+
+- `tagCatalog.ts` 导出 `LEVEL_CATALOG`（6 项）、`TAG_CATALOG`（23 项，含 `label`、`shortLabel`、`example`、`category`）、`ALL_TAG_IDS`、`getLevelInfo(level)`。
+- `techniques.ts` 是纯静态数据叶子模块，导出 `TECHNIQUE_LIBRARY: Record<TagId, StaticTechniqueGuide>`（含 `name`、`mnemonic`、`formula`、`steps[]`、`pitfall`）和 `getTechniqueGuide(tag)`。
+
+### 4.2 高精度出题引擎（`src/engine/mathEngine.ts`）
+
+- **运算符号规范**：生成题目统一使用 Unicode `×` 与 `÷`（ASCII `+` 与 `-`），`canonicalExpressionKey` 严格匹配该符号。
+- **精确数值与逆向整除**：
+  - L5/L6 全流程使用 `Decimal`；`formatDecimalExact` 用 `toFixed()` 去尾零去尾点，避免科学计数法。
+  - 所有除法题型（`div_table`、`div_tens`、`div_multi`、`dec_div_exact`、`mixed_int_dec_mul_div`）均通过“先生成商与除数再相乘”保证**有限精确整除**。
+- **权重归一化 `normalizeWeights`**：过滤非法 Tag 与非正权重；为空时回退 L1/L2 进退位 4 题型均分 `0.25`；重复 Tag 用 `Decimal` 累加；前 `n-1` 项保留 4 位小数，末项取残差 `Math.max(0.001, 1 - runningSum)`。
+- **分层抽题管线 `generateWeightedSession(weights, count, rng)`**：
+  1. **Hamilton 最大余数分层配额（`allocateStratifiedCounts`）**：计算 `exact = w.weight * count`，先取 `floor`，余数名额按小数部分降序分配（相同小数部分随机打散）。
+  2. **同型反扎堆交错（`buildAntiClumpTagSequence`）**：尽量排除 `prevTag`；**鸽笼强插**：若某题型 `remaining > floor(slotsLeft / 2)` 则强制选取防止尾部扎堆，否则按剩余量加权随机。
+  3. **6 题滑动窗交换律去重（`canonicalExpressionKey`）**：仅对二元交换律 `+`、`×` 归一数字顺序；最多重试 12 次避免与上一题相同或命中最近 6 题 canonical key。
+- **阶梯自由练自适应倾角 `generateLevelSession(level, count, rng, weaknessWeights?)`**：
+  - 传入弱项分时，相对权重映射为 `0.6 + (weak / maxWeak) * 1.4`（锁定区间 `[0.6, 2.0]`，最大倾斜约 `3.33x`，防止弱项饿死强项）。
+- **摸底测试 `generatePlacementTest`**：固定 **20 题**（L1×4、L2×4、L3×4、L4×3、L5×3、L6×2），**刻意不包含** `div_multi`、`dec_mul_dec_1dp`、`mixed_int_dec_mul_div` 3 项。
+- **答案校验 `isAnswerExactMatch(userInput, correctAnswer, mode)`**：
+  - 正则门槛 `/^-?\d*(\.\d+)?$/`，拒绝空串、`.`、`-` 及尾随小数点（`'auto'` 下亦明确拦 `endsWith('.')`）；再通过 `new Decimal(trimmed).equals(new Decimal(correctAnswer))` 精确比对。
+
+### 4.3 反馈层（`sound.ts` / `haptics.ts`）
+
+- `sound.ts`：`playFeedbackTone('tap' | 'correct' | 'wrong', enabled)`，单例 `AudioContext` 合成（`tap`: 三角波 1180→340Hz；`correct`: 双正弦 880Hz + 1174.66Hz；`wrong`: 三角波 195→135Hz），自动忽略浏览器自动播放限制异常。
+- `haptics.ts`：`triggerHaptic('light' | 'success' | 'error')`，优先调用 `window.Capacitor?.Plugins?.Haptics`，否则回退 `navigator.vibrate`（`8` / `[10,32,16]` / `[26,36,26]`）。
+
+---
+
+## 5. 分析、压缩与打卡引擎（`src/engine/analytics.ts`）
+
+### 5.1 基准耗时与前置技能 DAG
+
+- `LEVEL_EXPECTED_MS`：`L1:1800 / L2:2600 / L3:2200 / L4:4200 / L5:3800 / L6:5400`
+- `TAG_EXPECTED_MS`：覆盖全部 23 题型的细粒度预期耗时（范围 `1400ms` ~ `6200ms`，见 `analytics.ts:30-54`）。
+- `TAG_PREREQUISITES`：13 条有向依赖边（如 `mul_2x2 -> [mul_2x1, add_sub_3digit]`、`mixed_two_step -> [mixed_int_dec_add_sub, mixed_int_dec_mul_div]`），用于诊断前置技能瓶颈。
+
+### 5.2 错因自动判定（`classifyErrorPattern`）
+
+基于 `decimal.js` 按以下**严格优先级**返回 6 类错因之一：
+1. 空/非法格式 → `incomplete_input`
+2. 数值比值 `dc/du ∈ {10, 0.1, 100, 0.01}` → `decimal_shift`（`dec`）
+3. `|du - dc| ∈ {10, 20, 100}` 或小数题 `diff == 1` → `carry_borrow_10`（`cb10`）
+4. 整数乘法 `a × b` 差值恰好等于 `a` 或 `b`（少乘/多乘一次）→ `ones_digit_slip`（`ones`）
+5. 去小数点后数字长度 ≥ 2 且重排相等 → `digit_transposition`（`swap`）
+6. 小数 `diff ≤ 0.3` 或整数 `diff ≤ 2` → `ones_digit_slip`（`ones`）
+7. 正确答案为输入前缀 → `incomplete_input`（`inc`）
+8. 兜底 → `other_calc_error`（`calc`）
+
+### 5.3 双衰减掌控度与弱项排序（`computeTagStats`）
+
+- **Winsorize 耗时截断**：`clamp(durationMs, 120, max(15000, round(expectedMs * 4.5)))`，避免单题发呆污染均值与分位。
+- **双衰减 Empirical Bayes 正确率**：
+  - 单题权重：$w_i = 0.92^{\text{total}-1-i} \times 0.5^{\text{ageDays}/7}$（近期索引衰减 + 7 天半衰期）
+  - $\text{bayesianAcc} = \frac{\sum w_i y_i + 1.8 \times 0.85}{\sum w_i + 1.8}$
+- **关键衍生指标**：
+  - `speedRatio = p50Ms / expectedMs`，`stabilityRatio = p90Ms / p50Ms`，`normLatency = min(2.2, p75Ms / expectedMs)`
+  - `confidence`：`<3` `'low'`，`<8` `'medium'`，否则 `'high'`
+  - `trend`（需 `total >= 4`，前后半段比较）
+  - `weaknessScore`：综合 `(1 - bayesianAcc)*100`、慢速惩罚、犹豫率惩罚、波动惩罚与趋势修正（`declining:+6 / improving:-4`），单题首错乘 `0.85` 阻尼；返回列表按 `weaknessScore` 降序。
+  - `masteryScore`：`bayesianAcc*70 + fluencyScore*22 + cleanBonus(≤8)`；若 `total < 3` 则上限封顶 `78 + total * 5`。
+
+### 5.4 多轮深度复盘与诊断基线
+
+- `computeMultiSessionReview(sessions)`：对比早/近期正确率与归一化速度趋势；对题量 ≥ 6 的轮次取首尾 30% 计算末段耐力变化（`fatigueAccuracyDeltaPct` / `fatigueMsDelta`）；判定做题风格：
+  - `'impulsive'`（先冲后改/偏莽）：错题≥2 且错题明显快于对题，或正确率<85% + 低退格 + 首键<950ms
+  - `'hesitant'`（谨慎复核）：退格率≥18%，或自纠次数达到阈值，或 `stabilityRatio ≥ 2.2`
+  - `'steady'`（稳健直觉型）
+- `computeDiagnosticBaseline(sessions, currentPlan)`：输出 `levelMastery`（`untested|weak|practicing|mastered`）、`prerequisiteBottlenecks`、`zpdFrontier`（`focusLevel` / `stretchTags` / `readyForAdvance`）、`baselineWeights` 与 `candidateFocusTags`。
+- **题型推荐三级优先级（`computeRecommendedFocusTags`）**：`ai_coach`（AI 教练主动刷新）> `ai_diagnosis`（最新诊断推荐）> `algorithm`（基线算法）。
+
+### 5.5 遗忘曲线复刷队列（`extractReviewQueue`）
+
+- 按题型取耗时基线（样本 ≥ 3 用中位数，否则均值）；当题型样本 ≥ 2 且耗时 > `1.5 × baseline` 判为 `slow`。
+- 若 `attempt.timestamp <= resolvedReviewMap[expression]` 则视为已消灭跳过。
+- 优先级分：`(baseReason + missCount*18 + slowBonus≤25 + (selfCorrected?10:0)) * (1 + 0.12 * log2(1 + hoursAgo))`，其中 `baseReason`：`both:120 / wrong:80 / slow:30`。
+- 排序：原因等级（`both > wrong > slow`）→ `priorityScore` 降序 → `lastTimestamp` 降序。
+
+### 5.6 双模式压缩负载与增量累计分析（`90daba3` 核心变更）
+
+| 模式 | `scope` 值 | 短码 | 分析范围 | 核心压缩策略 |
+| --- | --- | --- | --- | --- |
+| **累计分析（默认）** | `'single'` | `m: 's'` | 上次累计诊断之后**所有未分析的新增轮次**（`selectPendingIncrementalSessions`） | 合并批次指标 + 与批次前历史的极简差值 `d: { pn, da, dsr }`；最多 6 个弱项标签、6 条去重错题（单轮 5）、3 条慢题（单轮 2） |
+| **全部复盘** | `'summary'` | `m: 'sum'` | 全量历史（$O(1)$ 有界） | 分期桶 `ep`（1 轮→`recent`；≤5 轮→`early+recent`；≥6 轮→`early+mid+recent`）、`lv` 分级矩阵、Top-5 最弱 + Top-2 最强标签，50 组千题负载控制在 ~1,000 Token 内 |
+
+**资格与覆盖判定**（`computeDiagnosisEligibility`，两种 `scope` 独立追踪）：
+- `single` 作用域通过 `sourceSessionIds`（兼容旧版 `sourceSessionId`）及 `sourceLastSessionAt ?? createdAt` 筛出未覆盖轮次：
+  - 若有待分析批次：`canGenerateNew = true`，`canOverwrite = false`，`pendingSessionIds` 记录本次将打包的所有轮次。
+  - 若无新增：`canGenerateNew = false`，`canOverwrite = true`；点击覆盖重算时调用 `selectSessionsForOverwriteSingle` 精准重取上次那一批轮次。
+- `summary` 作用域只与 `(d.scope ?? 'summary') === 'summary'` 的最新诊断比较。
+
+### 5.7 每日打卡引擎（`90daba3` 新增）
+
+- `toLocalDateKey` / `shiftLocalDateKey`：本地 `YYYY-MM-DD`，日期平移锚定正午 `12:00:00` 避开夏令时边界。
+- `computeCheckinSummary(sessions, checkins, dailyTarget, nowMs)`：
+  - 单日状态优先级：`goal_met`（题量 ≥ `dailyTarget`）> `checked_in`（手动补签）> `practiced`（有练习未达标）> `none`。
+  - `isCheckedIn = isGoalMet || Boolean(manual)`。
+  - **`currentStreak` 保活逻辑**：若今日已打卡从今天倒数；若今日未打卡则从**昨天**倒数（当日结束前不中断连签）。
+  - 返回 `today`、`currentStreak`、`longestStreak`、`totalCheckinDays`、`totalPracticeDays`、`dayMap` 与 `recent7Days`。
+- `buildMonthlyCalendar(year, monthIndex0, dayMap, todayKey, dailyTarget)`：输出**周一开头**的整周补齐网格（`CalendarDayCell[]`）。
+
+---
+
+## 6. AI 服务与原生网络桥（`src/engine/aiService.ts`）
+
+### 6.1 八大预设厂商（`PROVIDER_PRESETS`）
+
+| `id` | 名称 | 默认 Base URL | 默认模型 |
+| --- | --- | --- | --- |
+| `gemini` | Google AI Studio (Gemini) | `https://generativelanguage.googleapis.com/v1beta` | `gemini-2.5-flash` |
+| `deepseek` | DeepSeek | `https://api.deepseek.com` | `deepseek-flash` |
+| `qwen` | 通义千问 (阿里云百炼) | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+| `zhipu` | 智谱 AI (GLM) | `https://open.bigmodel.cn/api/paas/v4` | `glm-4-flash` |
+| `kimi` | 月之暗面 (Kimi) | `https://api.moonshot.cn/v1` | `moonshot-v1-8k` |
+| `doubao` | 字节豆包 (火山引擎) | `https://ark.cn-beijing.volces.com/api/v3` | `""`（需填接入点 ID） |
+| `siliconflow` | 硅基流动 (SiliconFlow) | `https://api.siliconflow.cn/v1` | `deepseek-ai/DeepSeek-V3` |
+| `custom` | 自定义 OpenAI 格式 | `""` | `""` |
+
+- **协议路由**：`isGeminiNativeProvider` 判断是否走 Gemini 原生 REST（`/v1beta/models/{id}:generateContent` 与 `pageSize=100` 的模型列表接口），否则走 OpenAI 兼容 `/chat/completions` 与 `/models`。`normalizeGeminiBaseUrl` 自动清洗误填的 `/openai` 或完整 `:generateContent` 后缀。
+
+### 6.2 思考深度保真、超时与输出上限（`90daba3` 重大调整）
+
+- **严格忠实于用户选择 `resolveTaskThinkingMode`**：**不再**针对 `test`/`quick`/`recommend`/`lesson` 静默降级用户显式选择的档位（`minimal`/`low`/`medium`/`high`/`max`）。**唯一例外**：DeepSeek（含 `deepseek-flash` / `deepseek-v4`）处于默认 `'auto'` 时返回 `'off'`，显式发送 `thinking: { type: 'disabled' }` 避免服务端默认 64K 思考额度跑满。
+- **动态超时 `resolveThinkingTimeoutMs(thinkingMode, baseTimeoutMs, isTest)`**：
+  - 正常任务：`max → ≥240s`、`high → ≥180s`、`medium/auto → ≥120s`。
+  - 连通测试：`max → ≥75s`、`high → ≥60s`、`medium/auto → ≥40s`。
+- **带思考余量的输出上限 `resolveMaxOutputTokens(task, thinkingMode, isThinkingOn, explicitBudget?)`**：
+  - 基础正文额度：`test:64 / quick:320 / recommend:768 / lesson:1400 / chat:1024 / diagnosis_single:1600 / diagnosis_summary:2000`。
+  - 开启思考时叠加 `thinkingHeadroom`（若有显式预算用预算值，否则 `minimal:1024 / low:2048 / medium:6144 / high:18432 / max:26624 / auto:8192`），总上限封顶 `65536`。
+- **厂商参数映射**：
+  - Gemini 原生 `buildGeminiThinkingConfig`：Gemma 4 用 `MINIMAL`/`HIGH`；Gemini 2.5 用 `thinkingBudget`（最高 `24576`）；Gemini 3 用 `thinkingLevel`（`LOW/MEDIUM/HIGH/MINIMAL`）；Gemini 4+ 仅支持 `thinkingLevel`（含 `XHIGH`，无 `MINIMAL`）。
+  - OpenAI 兼容 `buildOpenAIThinkingParams`：DeepSeek 用 `thinking.type` + `reasoning_effort`（`max` 映射为 `high`）；Qwen/SiliconFlow 用 `enable_thinking` + `thinking_budget`；Zhipu GLM-5.2+/Kimi K3 传递 `reasoning_effort`。
+
+### 6.3 JSON 清洗与修复管线
+
+1. `stripThinkingTags`：剥离 `<think|thought|reasoning>...</...>` 闭合块；若标签未闭合，从首个 `{` 起保留或截断至末尾。
+2. `repairJsonText`：仅在字符串字面量内转义裸换行/制表符、清理 `<0x20` 控制符、替换 LaTeX 符号（`\times→×`、`\div→÷`、`\cdot→·`、`\pm→±`、`\approx→≈`、`\neq→≠`、`\leq→≤`、`\geq→≥`）并转义非法反斜杠；字符串外移除尾随逗号。
+3. `extractJsonFromModelOutput`：4 级策略（直接解析 → 反向扫描 fenced 代码块 → 反向扫描配对大括号 `extractBalancedJsonObjects` → 最外层 `{...}` 兜底）。
+4. `tryParseJsonCandidate`：支持解包双重 JSON 字符串。
+5. `parseAndValidateDiagnosis`：强校 `diagnosis_summary` / `next_stage`，归一化权重并将 `target_avg_ms` 夹逼到合理区间 `[max(1000, weightedExpected*0.65), min(9000, weightedExpected*1.6)]`。
+6. `parseAndValidateTechniqueLesson`：自动解包 `lesson`/`data`/`result`/`technique` 外层对象并兼容驼峰/下划线常见别名。
+
+### 6.4 Android 原生纯 TCP 通道（`NumaHttp` 插件桥）
+
+`resilientFetch` 按优先级路由请求：
+1. **`window.Capacitor?.Plugins?.NumaHttp.request`**（由 CI 注入 `NumaHttpPlugin.java`，绕过 WebView UDP/QUIC 漏流，读取 `activeNetworkProxy`，返回 `x-numa-transport` 头）：
+   - `auto` 模式下按 `host` 缓存上次成功的通道；访问 Google/OpenAI/Anthropic/OpenRouter/Groq 等域名优先尝试本机已监听代理端口，再回退直连；其他域名优先直连。
+   - 内置探针端口：**Karing `3066`/`3067`（HTTP/SOCKS）**、**Clash `7890`**、**v2rayNG `10809`/`10808`**、**NekoBox `2080`** 及系统代理。
+2. **标准 `fetch`**；若存在 `CapacitorHttp`，WebView 请求 8s 超时后回退 `CapacitorHttp.request`。
+
+- `diagnoseProviderNetwork`：Android 上调用 `NumaHttp.diagnose` 逐项探测直连与代理端口并识别 Google 地区限制（如香港节点 `User location is not supported`），返回 `recommendedProxy` 供前端一键应用。
+
+### 6.5 对外异步入口一览
+
+- `fetchProviderModels(providerId, config, signal?)`：15s 超时，Gemini 最多翻 5 页。
+- `testAIConnection(config, providerId?)`：测试 `'Reply with OK.'`；DeepSeek `disabled` 报 400 时回退 `{ reasoning_effort: 'none' }` → `{}`。
+- `estimateDiagnosisPromptTokens(sessions, currentPlan, scope, diagnoses)`：与真实请求同源估算系统提示 + 压缩负载 Token。
+- `requestAIDiagnosis(aiConfig, sessions, currentPlan, scope, { diagnoses, overwriteLatest })`：基础超时 90s（随思考档位动态放大）；MIME/format 错误或 JSON 解析失败（非截断）时去掉格式强制重试一次，**严禁静默降级显式思考档位**。
+- `requestAITechniqueLesson`（65s）、`requestAICoachRecommendations`（35s，返回 Top 3 `source:'ai_coach'`）、`requestAICoachReply`（50s，携带最近 6 条对话，每条限 320 字）：共用内部 `callAIModelText`。
+
+---
+
+## 7. 持久化、迁移与备份（`src/engine/storage.ts`）
+
+- **存储键**：
+  - `localStorage`: `numa_app_state_v1`（主状态）、`numa_active_drill_v1`（做题草稿，**仅写 localStorage**，24h 过期）。
+  - `IndexedDB`: 库名 `numa_backup_db` (v1)、表 `state_store`、键 `primary_state`（异步镜像 `JSON.stringify(state)`）。
+- **双写与冷启动恢复**：`saveNumaState` 同步写 `localStorage` 后无论成败均异步镜像至 IndexedDB；`App.tsx` 启动时若 `localStorage` 为空且 IDB 含有效数据（轮次/诊断/摸底状态/任一 API Key），自动恢复后才解锁写入门栓 `storageReady`。
+- **清洗上限与迁移规则**：
+  - `migrateLegacyProviderBaseUrl`：旧版 Gemini `.../v1beta/openai` 自动迁移为原生 `.../v1beta`。
+  - `sanitizeLessons`：最多保留 **15** 篇；丢弃非正 Token 统计。
+  - `sanitizeCoachRecommendations`：最多保留 **5** 条，过滤未知 Tag。
+  - `sanitizeCheckins`：键必须匹配 `/^\d{4}-\d{2}-\d{2}$/`，`note` 截断至 **120** 字符。
+  - `normalizeLoadedState`：始终合并 `PROVIDER_PRESETS` 确保新预设可见，并对 `currentPlan.weights` 重新归一化。
+- **备份安全策略（`schemaVersion: 1`, `app: 'Numa'`）**：
+  - 导出默认清空 `apiKey`（除非勾选 `includeApiKeys`），并始终剥离 `lastVerified`。
+  - 导入时若备份不含 Key 则保留本地现有 Key；`lastVerified` 始终保留本地值不信任外部备份。
+
+---
+
+## 8. UI 架构、页面与设计系统
+
+### 8.1 5 Tab 常驻 Keep-Alive 与通用容器
+
+- `TAB_ORDER = ['train', 'checkin', 'plan', 'stats', 'settings']`（`src/App.tsx:68`）。
+- 5 个主页面**全量预挂载**于 `<main>`，通过 `.numa-tab-panel[data-state="active|before|after"]` 实现 ±24px / `scale(0.985)` 方向性水平交错滑移，切换不丢失状态与滚动位置。
+- `BottomNav.tsx`：5 等分磨砂胶囊（`grid-cols-5`, 指示器宽度 `20%`），带弹簧动效：
+  - `打卡`：今日已打卡显示翡翠绿圆点。
+  - `计划`：诊断运行/完成/报错显示状态圆点，否则若有 `pendingAnalysisCount > 0` 显示钴蓝数字角标（封顶 `99+`）。
+  - `统计`：若有待消灭复刷队列显示玫红数字角标。
+- `PagedViewport.tsx`：子分页 keep-alive 双层叠加容器（`swipeEnabled` 默认 `false`，目前各页面均通过 `SegmentedPager` 或按钮切换，未开启横向滑动）。
+- `ListPager.tsx`：`usePagination(items, pageSize, resetKey)` + 紧凑翻页条（总页数 ≤ 6 时展示圆点指示）。
+
+### 8.2 各页面职责与子分页一览
+
+| 组件 | 子分页 / 关键区域 | 核心交互与注意事项 |
+| --- | --- | --- |
+| **`TrainView`** | `focus`（今日专注）/ `levels`（阶梯自由练） | 未摸底引导 20 题摸底或跳过；已摸底展示计划进度与复刷队列入口；自由练支持 `10/15/20` 题量与 L1–L6 卡片（弱项倾角加权）。 |
+| **`CheckinView`**（新增） | 单视图滚动（`PagedViewport`） | 今日达标自动打卡/手动补签卡片（含备注输入，UI `maxLength=80`）、近 7 日节奏条（点击联动月历）、连续/最长/累计 3 指标条、周一开头月历、选中日期明细与轮次列表。 |
+| **`DrillSession`** | 作答态 / 结算三页（`summary`/`mistakes`/`traces`） | `visibilitychange` 后台自动暂停单题计时；草稿实时落盘；每题采集最多 30 步 `inputPath`；正确 `180ms` / 错误 `680ms` 延迟切题；桌面监听 `0-9 . Backspace Escape Enter`；结算支持跳转「前往 AI 累计分析与计划」及单题「学技巧」。 |
+| **`NumericKeypad`** | 4 列定制键帽 | `autoJudge && !hasValue` 时确认键变为「跳过」；有值时显示「提交/确认」。 |
+| **`PlanView`** | `stage` / `diagnosis` / `coach` | 诊断页包含连通验证、动态思考深度、**累计分析 / 全部复盘**双模式与 Token 预估、覆盖重算按钮，以及报告（核心与口诀 / 习惯与复盘）与归档列表（`pageSize=3`）。 |
+| **`CoachPanel`** | `guide`（离线锦囊）/ `lesson`（AI 精讲）/ `chat`（追问） | 顶部 AI 推荐 Top 3 与自研 6 阶折叠 23 题型选择器；精讲页分「拆解思路 / 即学即练（可展开答案）」；追问页绑定 `activeLesson.id`。 |
+| **`StatsView`** | `overview` / `habits` / `tags` / `review` | 总览含 Recharts 图表；习惯页展示做题风格、P50/P90、疲劳度与错因 Top 3；题型页按 L1–L6 或薄弱筛选（`pageSize=5`）；复盘页分 `queue`/`mistakes`/`sessions`（均分页）。 |
+| **`SettingsView`** | `general` / `ai` / `network` / `data` | AI 页在 `isVisible` 且密钥≥16 位时防抖 750ms 自动拉取模型列表（跳过豆包）；网络页内置 Karing/Clash/v2rayNG 预设与「一键网络诊断」；数据页含双步内联确认的清空记录与恢复出厂。 |
+
+### 8.3 视觉 Token 与动效（`src/index.css`）
+
+- 浅色背景 `#F8F9FB`（外框 `#EFEFF2`）；深色背景 OLED 纯黑 `#000000`（外框 `#050507`）。
+- 强调色：钴蓝 `#2563EB`（深 `#60A5FA` / `#3B82F6`）、翡翠绿（达标/打卡）、玫红（错题/警告）、琥珀黄（慢题/犹豫）。
+- 核心动效类：`.numa-tab-panel`、`.numa-page-layer`、`.numa-collapse[data-open]`（grid-row `0fr↔1fr` 展开）、`.numa-caret`、`.numa-shake`、`.numa-digit-pop`、`.numa-question-in`、`.numa-press`。全局支持 `prefers-reduced-motion: reduce`。
+
+---
+
+## 9. Android 构建与自动化发布（`.github/workflows/build-apk.yml`）
+
+- **触发**：`push` 与 `workflow_dispatch`（Node 22 + Temurin Java 21）。
+- **版本换算**：读取 `package.json` 的 `MAJOR.MINOR.PATCH`，计算 `versionCode = MAJOR * 10000 + MINOR * 100 + PATCH`。
+- **构建流水线**：
+  1. `npm install --legacy-peer-deps` + `npm install react-is --legacy-peer-deps` + `npm run build`。
+  2. 生成 `capacitor.config.json`（`appId: "com.numa.mentalmath"`，**关闭**全局 `CapacitorHttp: { enabled: false }` 以保证 WebView 兼容 TUN）。
+  3. 动态安装 Capacitor 8 并 `npx cap add/sync android`。
+  4. 覆盖 `assets/android/res/` 图标并删除默认 `drawable-v24/ic_launcher_foreground.xml`。
+  5. 修补 `AndroidManifest.xml`：`allowBackup="true"`、`usesCleartextTraffic="true"`、`launchMode="singleTask"`。
+  6. 动态写入 `NumaHttpPlugin.java` 与 `MainActivity.java`（在 `super.onCreate` 前注册 `NumaHttpPlugin`，返回键无历史时 `moveTaskToBack(true)`）。
+  7. 从 Secrets（`ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD`）解码签名证书，构建 `app-release.apk` 并用 `apksigner` 校验。
+  8. 上传 Artifact；若在 `main`/`v*`/手动触发且 `v<version>` Release 尚不存在，则自动创建 GitHub Release 并附带 `Numa-v<version>.apk`。
+
+---
+
+## 10. 单元测试矩阵（`src/engine/numa.test.ts`，共 32 个用例）
+
+- **出题引擎（8 项）**：23 题型 Decimal 精确验算、L1/L2 进退位不变量、L5 有限小数除法、auto/manual 校验边界、20 题摸底蓝图、加权会话与去重、分级会话隔离、Hamilton 分层/反扎堆/交换律去重/弱项倾角。
+- **AI 预设、路由与思考配置（6 项）**：8 家预设与 URL 构建、Gemini 原生路由与归一化、Gemini 2.5/3/4/Gemma4 思考参数、OpenAI 兼容各厂商思考参数（含 DeepSeek `auto→disabled`）、思考选项回退与 `resolveMaxOutputTokens`、全 7 类任务显式思考档位不降级与超时缩放。
+- **JSON 提取与修复（5 项）**：Markdown 围栏解析、`<think>` 剥离、Gemini/OpenAI `resolvedModel` 与 Token 提取、模型列表过滤排序、残缺 `<think>`/裸换行/LaTeX/尾逗号/双重编码/别名容错。
+- **错误处理与代理（2 项）**：Karing 地区限制提示、23 题型锦囊覆盖与代理设置/备份往返。
+- **分析、压缩与资格判定（9 项）**：统计与趋势/进度、复刷队列与消灭、错因分类与路径格式化、多轮复盘/Empirical Bayes/遗忘曲线排序、基线/瓶颈/ZPD/三级推荐优先级、50 组千题负载压缩上限验证（`single < 650 tok` / `summary < 1000 tok`）、`single` 与 `summary` 独立资格判定、累计增量批次筛选与覆盖重选。
+- **存储与打卡（2 项）**：状态/草稿恢复与 `lastVerified` 往返、打卡连签（含昨日保活与手动补签）/周一月历网格/备份往返。
+
+---
+
+## 11. 常见修改定位速查表（Cookbook）
+
+| 需求场景 | 优先修改文件 | 联动注意 |
+| --- | --- | --- |
+| 新增 / 调整一个底部主 Tab | `src/App.tsx`（`TAB_ORDER` 与面板包装）、`src/components/BottomNav.tsx`（`TABS`、`grid-cols-*`、胶囊 `width`） | 确保 `TabId` 在 `src/types/numa.ts` 同步更新 |
+| 新增一个口算题型 `TagId` | `src/types/numa.ts` → `tagCatalog.ts` → `mathEngine.ts` → `techniques.ts` → `analytics.ts`（`TAG_EXPECTED_MS`、`TAG_PREREQUISITES`） | 运行 `numa.test.ts` 验证 23→24 题型断言 |
+| 调整打卡规则、日目标或月历样式 | `src/engine/analytics.ts`（`computeCheckinSummary` / `buildMonthlyCalendar`）、`src/components/CheckinView.tsx` | 持久化清洗在 `src/engine/storage.ts`（`sanitizeCheckins`） |
+| 调整 AI 累计分析批次或覆盖逻辑 | `src/engine/analytics.ts`（`selectPendingIncrementalSessions` / `selectSessionsForOverwriteSingle` / `computeDiagnosisEligibility`） | `src/engine/aiService.ts` 与 `src/App.tsx`（`handleRunDiagnosis`）联动 |
+| 调整 AI 思考档位、超时或 Token 上限 | `src/engine/aiService.ts`（`getThinkingOptionsForModel`、`resolveTaskThinkingMode`、`resolveThinkingTimeoutMs`、`resolveMaxOutputTokens`、`buildGeminiThinkingConfig`、`buildOpenAIThinkingParams`） | 更新对应单测（注意严禁静默降级显式档位） |
+| 新增 AI 服务商预设 | `src/types/numa.ts`（`ProviderPresetId`）→ `src/engine/aiService.ts`（`PROVIDER_PRESETS` 及思考参数分支） | `storage.ts` 的 `normalizeLoadedState` 会自动补齐新预设 |
+| 新增本机代理端口预设 | `.github/workflows/build-apk.yml`（`LOCAL_PROXY_PRESETS`）+ `src/components/SettingsView.tsx`（快捷预设按钮） | 若改原生插件，需发新版 APK 才会生效 |
+| 调整做题计分、延迟或后台暂停 | `src/components/DrillSession.tsx`（`commitAttempt`、`visibilitychange`、草稿保存） | 按键路径上限目前为 `30` 步 |
+| 调整卡片质感、深色配色或切页动效 | `src/index.css`（`.numa-*`、缓动变量） | 检查浅色/OLED 黑双模式及 `prefers-reduced-motion` |
+| 发布新版 Android APK | `npm version patch/minor --no-git-tag-version` + 更新 `README.md` 更新日志 → 推送至 `main` | CI 仅当 `v<version>` Release 不存在时才会发布 |
+
+---
+
+## 12. 已知边界情况、轻微漂移与待补测项
+
+1. **提示词图例轻微漂移（`src/engine/aiService.ts:2971-3011`）**：`buildDiagnosisSystemPrompt` 中对压缩字段的说明将 `hb.st` 写作 `(bal/acc/spd/hes)`、`lv` 写作 `(M熟/S稳/W弱/C危)`、`bad/slow` 写作 `"t|expr|ok|in|ms|fk|bk|ep|path"`；实际 `analytics.ts` 输出为 `hb.st: bal/imp/hes`、`lv: M/P/W`、`bad/slow: tag|expr=ans[≠in]|Xs[|fkX.X][|delN][|code]`。后续优化 AI 诊断精度时可对齐图例。
+2. **权重归一化微小超 1 边界（`mathEngine.ts:431-471`）**：末项残差被夹逼在 `Math.max(0.001, 1 - runningSum)`，极端舍入下归一化总和可能略大于 `1.0`（如 `1.001`）。
+3. **备注长度上限差异**：`CheckinView.tsx` 输入框 `maxLength={80}`，而 `App.tsx` 与 `storage.ts` 清洗上限为 `120` 字符。
+4. **音效注释与实际音高**：`sound.ts` 注释写为 `C6→E6`，实际正弦频率 `880Hz / 1174.66Hz` 对应 `A5→D6`。
+5. **反序列化浅校验**：`storage.ts` 的 `normalizeLoadedState` 对 `sessions`、`diagnoses`、`resolvedReviewMap` 仅做数组/对象级校验，不深层清洗每个子元素；`parseBackupPayload` 未强制拒绝未知 `schemaVersion`。
+6. **草稿不入 IndexedDB**：`ActiveDrillDraft` 仅存 `localStorage`（24h 过期），不参与双写镜像。
+7. **小数校验允许前导点**：`isAnswerExactMatch` 使用 `/^-?\d*(\.\d+)?$/`，因此 `".5"` 会被视为 `0.5` 通过，而 `"6."` 在两种模式下均被拒绝。
+8. **未覆盖的单测路径**：异步网络层（`resilientFetch`、`NumaHttp` 插件桥接、`diagnoseProviderNetwork`、`fetchProviderModels`、`testAIConnection`、`requestAIDiagnosis`、`requestAITechniqueLesson`、`requestAICoachRecommendations`、`requestAICoachReply`）目前暂无 mock 单测。
