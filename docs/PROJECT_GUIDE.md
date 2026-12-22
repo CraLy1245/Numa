@@ -1,7 +1,7 @@
 # Numa AI 开发快速预览与架构指南
 
 > **用途**：供 AI 编程助手与后续开发者快速建立全局上下文，避免每次改动都重新通读 2 万行源码。  
-> **当前版本**：`v1.2.7`（基于最新功能提交 `d38b57d` 同步，[`README.md`](../README.md) 仅保留面向用户的最新状态）。
+> **当前版本**：`v1.2.8`（基于最新功能提交 `c5a5c74` 同步，[`README.md`](../README.md) 仅保留面向用户的最新状态）。
 
 ## 0. AI 快速预览（30 秒上下文）
 
@@ -42,9 +42,9 @@
 
 ```text
 Numa/
-├── README.md                          # 面向用户的最新状态说明（v1.2.7，不含历史更新日志）
+├── README.md                          # 面向用户的最新状态说明（v1.2.8，不含历史更新日志）
 ├── docs/PROJECT_GUIDE.md              # 本文档：AI 开发快速预览与完整架构手册
-├── package.json                       # 版本号(1.2.7)、脚本与依赖
+├── package.json                       # 版本号(1.2.8)、脚本与依赖
 ├── vite.config.ts                     # __APP_VERSION__ 注入、Tailwind、react/lucide 预打包、DISABLE_HMR
 ├── index.html                         # PWA meta、theme-color、Google Fonts
 ├── public/                            # favicon.svg、icon-192/512、apple-touch-icon、manifest.webmanifest
