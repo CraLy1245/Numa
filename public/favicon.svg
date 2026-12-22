@@ -1,7 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="112" fill="#09090B" />
-  <rect x="132" y="128" width="50" height="256" rx="12" fill="#FAFAFA" />
-  <rect x="330" y="214" width="50" height="170" rx="12" fill="#FAFAFA" />
-  <path d="M146 128 L182 128 L366 384 L330 384 Z" fill="#FAFAFA" />
-  <circle cx="355" cy="154" r="28" fill="#2563EB" />
+  <defs>
+    <linearGradient id="gTeal" gradientUnits="userSpaceOnUse" x1="85.9" y1="98.8" x2="430.4" y2="417.5">
+      <stop offset="0%" stop-color="#195851" />
+      <stop offset="55%" stop-color="#154E47" />
+      <stop offset="100%" stop-color="#0E3E38" />
+    </linearGradient>
+    <linearGradient id="gSage" gradientUnits="userSpaceOnUse" x1="85.9" y1="210.8" x2="378.7" y2="167.7">
+      <stop offset="0%" stop-color="#588E80" />
+      <stop offset="55%" stop-color="#669C8E" />
+      <stop offset="100%" stop-color="#76AA9B" />
+    </linearGradient>
+    <linearGradient id="gOuterRight" gradientUnits="userSpaceOnUse" x1="430.4" y1="150.5" x2="232.3" y2="219.4">
+      <stop offset="0%" stop-color="#E5B770" />
+      <stop offset="68%" stop-color="#D4A45B" />
+      <stop offset="100%" stop-color="#8AA582" />
+    </linearGradient>
+    <linearGradient id="gInnerGold" gradientUnits="userSpaceOnUse" x1="111.7" y1="288.3" x2="215.1" y2="374.4">
+      <stop offset="0%" stop-color="#E0AE64" />
+      <stop offset="62%" stop-color="#C9A56D" />
+      <stop offset="100%" stop-color="#849E84" />
+    </linearGradient>
+    <linearGradient id="gGoldBar" gradientUnits="userSpaceOnUse" x1="120.3" y1="176.3" x2="396.0" y2="340.0">
+      <stop offset="0%" stop-color="#E5B770" />
+      <stop offset="50%" stop-color="#E0AE64" />
+      <stop offset="100%" stop-color="#D19D52" />
+    </linearGradient>
+  </defs>
+  <rect x="3.1" y="3.1" width="505.9" height="505.9" rx="112" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="6.1"/>
+  <path d="M 309.84,280.92 L 366.39,227.30 A 51.68,51.68 0 0 0 291.25,156.58 L 301.16,137.21" stroke="url(#gSage)" stroke-width="24.12" stroke-linecap="butt" />
+  <path d="M 202.16,231.08 L 145.61,284.70 A 51.68,51.68 0 0 0 220.75,355.42 L 210.84,374.79" stroke="url(#gInnerGold)" stroke-width="24.12" stroke-linecap="butt" />
+  <path d="M 83.74,156.95 L 83.74,355.05 A 60.29,60.29 0 0 0 185.51,398.80 L 241.14,346.06" stroke="url(#gSage)" stroke-width="24.12" stroke-linecap="butt" />
+  <path d="M 265.92,322.56 L 285.06,304.42" stroke="url(#gSage)" stroke-width="24.12" stroke-linecap="butt" />
+  <path d="M 428.26,355.05 L 428.26,156.95 A 60.29,60.29 0 0 0 326.49,113.20 L 270.86,165.94" stroke="url(#gOuterRight)" stroke-width="24.12" stroke-linecap="butt" />
+  <path d="M 246.08,189.44 L 226.94,207.58" stroke="#6B9E90" stroke-width="24.12" stroke-linecap="butt" />
+  <path d="M 106.06,203.86 A 49.09,49.09 0 0 1 181.81,190.37 L 330.19,321.63 A 49.09,49.09 0 0 0 405.94,308.14" stroke="url(#gGoldBar)" stroke-width="24.12" stroke-linecap="butt" />
+  <path d="M 157.84,249.66 L 104.08,202.11 A 60.29,60.29 0 0 1 183.98,111.79 L 328.58,239.71" stroke="url(#gTeal)" stroke-width="24.12" stroke-linecap="butt" />
+  <path d="M 354.16,262.34 L 407.92,309.89 A 60.29,60.29 0 0 1 328.02,400.21 L 183.42,272.29" stroke="url(#gTeal)" stroke-width="24.12" stroke-linecap="butt" />
 </svg>
