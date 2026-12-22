@@ -10,6 +10,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Info,
   Loader2,
   PlugZap,
   RefreshCw,
@@ -102,6 +103,7 @@ export function SettingsView({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(() => isCustomBaseUrl);
+  const [modelHintOpen, setModelHintOpen] = useState(false);
 
   const [fetchingModels, setFetchingModels] = useState(false);
   const [fetchResult, setFetchResult] = useState<FetchModelsResult | null>(
@@ -369,19 +371,10 @@ export function SettingsView({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      {/* Fixed Header */}
-      <header className="shrink-0 px-5 pt-safe pb-2.5">
-        <h1 className="text-xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
-          设置
-        </h1>
-        <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-          训练偏好、AI 模型与本地数据管理
-        </p>
-      </header>
-
-      {/* Top Segmented Pager */}
-      <div className="shrink-0 px-5 pb-3">
+      {/* Merged Single-Row Header: Segmented Pager */}
+      <header className="shrink-0 numa-px pt-safe pb-2">
         <SegmentedPager
+          size="sm"
           ariaLabel="设置功能分页切换"
           value={activeSubTab}
           onChange={onChangeSubTab}
@@ -392,7 +385,7 @@ export function SettingsView({
             { id: 'data', label: '数据', icon: Database },
           ]}
         />
-      </div>
+      </header>
 
       {/* Paginated Viewport */}
       <PagedViewport
@@ -400,7 +393,7 @@ export function SettingsView({
         pageCount={SETTINGS_PAGES.length}
         pageKey={activeSubTab}
         onChangeIndex={(idx) => onChangeSubTab(SETTINGS_PAGES[idx])}
-        contentClassName="px-5 pb-4 space-y-3.5"
+        contentClassName="numa-vp-content"
         pages={[
           {
             key: 'general',
@@ -538,488 +531,502 @@ export function SettingsView({
           {
             key: 'ai',
             render: () => (
-              <section className="numa-surface rounded-2xl p-4 space-y-3.5">
-            <div>
-              <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                AI 模型接口 (BYOK)
-              </h2>
-              <p className="mt-0.5 text-[11px] text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
-                支持 Google AI Studio 原生直连与 OpenAI 兼容协议，密钥仅存于本地设备。
-              </p>
-            </div>
-
-            {/* Collapsible Provider Selector */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]">
-                模型服务商
-              </div>
-              <button
-                type="button"
-                onClick={() => setProviderListOpen((v) => !v)}
-                aria-expanded={providerListOpen}
-                className="w-full h-10 px-3.5 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] flex items-center justify-between gap-2 text-left hover:border-[#D4D4D8] dark:hover:border-white/[0.14] transition-colors"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      activeCfg.apiKey.trim()
-                        ? 'bg-emerald-500'
-                        : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
-                    }`}
-                  />
-                  <span className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
-                    {activeMeta.name}
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded bg-black/[0.05] dark:bg-white/[0.08] text-[10px] font-medium text-[#52525B] dark:text-[#A1A1AA] shrink-0">
-                    {useGeminiNative ? '原生' : 'OpenAI'}
-                  </span>
-                </div>
-                <ChevronDown
-                  className={`w-4 h-4 text-[#71717A] shrink-0 transition-transform duration-200 ease-out ${
-                    providerListOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              <div className="numa-collapse" data-open={providerListOpen}>
-                <div className="numa-collapse-inner">
-                  <div
-                    className="grid grid-cols-2 gap-2 pt-1"
-                    role="radiogroup"
-                    aria-label="选择 AI 模型厂商预设"
-                  >
-                    {PROVIDER_PRESETS.map((preset) => {
-                      const isSelected = preset.id === activeId;
-                      const configured =
-                        aiConfig.providers[preset.id].apiKey.trim().length > 0;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={isSelected}
-                          onClick={() => handleSelectProvider(preset.id)}
-                          className={`px-3 py-2 rounded-xl border text-left transition-colors ${
-                            isSelected
-                              ? 'border-[#18181B] dark:border-[#FAFAFA] bg-[#F4F5F8] dark:bg-white/[0.06]'
-                              : 'border-[#EAEAEA] dark:border-white/[0.08] bg-transparent hover:bg-[#FAFAFA] dark:hover:bg-white/[0.03]'
+              <section className="shrink-0 numa-surface rounded-2xl numa-card-pad-sm space-y-2.5">
+                {/* Inline Provider Selector Row */}
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-[56px_1fr] items-center gap-2">
+                    <span className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]">
+                      服务商
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setProviderListOpen((v) => !v)}
+                      aria-expanded={providerListOpen}
+                      className="w-full h-9 px-3 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] flex items-center justify-between gap-2 text-left hover:border-[#D4D4D8] dark:hover:border-white/[0.14] transition-colors"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            activeCfg.apiKey.trim()
+                              ? 'bg-emerald-500'
+                              : 'bg-[#D4D4D8] dark:bg-[#3F3F46]'
                           }`}
-                        >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
-                              {preset.shortName}
-                            </span>
-                            {configured && (
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                            )}
-                          </div>
-                          <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate mt-0.5 font-num">
-                            {aiConfig.providers[preset.id].model ||
-                              preset.defaultModel ||
-                              '自定义'}
-                          </div>
-                        </button>
-                      );
-                    })}
+                        />
+                        <span className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
+                          {activeMeta.name}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-black/[0.05] dark:bg-white/[0.08] text-[9.5px] font-medium text-[#52525B] dark:text-[#A1A1AA] shrink-0">
+                          {useGeminiNative ? '原生' : 'OpenAI'}
+                        </span>
+                      </div>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 text-[#71717A] shrink-0 transition-transform duration-200 ease-out ${
+                          providerListOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="numa-collapse" data-open={providerListOpen}>
+                    <div className="numa-collapse-inner">
+                      <div
+                        className="grid grid-cols-2 gap-1.5 pt-1"
+                        role="radiogroup"
+                        aria-label="选择 AI 模型厂商预设"
+                      >
+                        {PROVIDER_PRESETS.map((preset) => {
+                          const isSelected = preset.id === activeId;
+                          const configured =
+                            aiConfig.providers[preset.id].apiKey.trim().length > 0;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              onClick={() => handleSelectProvider(preset.id)}
+                              className={`px-2.5 py-1.5 rounded-xl border text-left transition-colors ${
+                                isSelected
+                                  ? 'border-[#18181B] dark:border-[#FAFAFA] bg-[#F4F5F8] dark:bg-white/[0.06]'
+                                  : 'border-[#EAEAEA] dark:border-white/[0.08] bg-transparent hover:bg-[#FAFAFA] dark:hover:bg-white/[0.03]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                                  {preset.shortName}
+                                </span>
+                                {configured && (
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                                )}
+                              </div>
+                              <div className="text-[10.5px] text-[#71717A] dark:text-[#A1A1AA] truncate font-num">
+                                {aiConfig.providers[preset.id].model ||
+                                  preset.defaultModel ||
+                                  '自定义'}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 </div>
-              </div>
-            </div>
 
-            {/* API Key Input */}
-            <div className="space-y-1.5">
-              <label
-                htmlFor="numa-api-key"
-                className="block text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
-              >
-                API Key
-              </label>
-              <div className="relative flex items-center">
-                <input
-                  id="numa-api-key"
-                  type={showKey ? 'text' : 'password'}
-                  value={activeCfg.apiKey}
-                  onChange={(e) => {
-                    setTestResult(null);
-                    onUpdateProviderConfig(activeId, { apiKey: e.target.value });
-                  }}
-                  placeholder={
-                    activeId === 'gemini'
-                      ? '输入 Google AI Studio Key（填入后自动抓取模型）'
-                      : '输入你的 API Key（仅存本地）'
-                  }
-                  autoComplete="off"
-                  className="w-full h-10 pl-3 pr-11 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowKey((v) => !v)}
-                  aria-label={showKey ? '隐藏 API Key' : '明文显示 API Key'}
-                  className="absolute right-1 w-9 h-9 flex items-center justify-center text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
-                >
-                  {showKey ? (
-                    <EyeOff className="w-4 h-4" />
-                  ) : (
-                    <Eye className="w-4 h-4" />
+                {/* Inline API Key Row */}
+                <div className="grid grid-cols-[56px_1fr] items-center gap-2">
+                  <label
+                    htmlFor="numa-api-key"
+                    className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] whitespace-nowrap"
+                  >
+                    API Key
+                  </label>
+                  <div className="relative flex items-center min-w-0">
+                    <input
+                      id="numa-api-key"
+                      type={showKey ? 'text' : 'password'}
+                      value={activeCfg.apiKey}
+                      onChange={(e) => {
+                        setTestResult(null);
+                        onUpdateProviderConfig(activeId, { apiKey: e.target.value });
+                      }}
+                      placeholder={
+                        activeId === 'gemini'
+                          ? 'Google AI Studio Key'
+                          : '输入 API Key（仅存本地）'
+                      }
+                      autoComplete="off"
+                      className="w-full h-9 pl-3 pr-9 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((v) => !v)}
+                      aria-label={showKey ? '隐藏 API Key' : '明文显示 API Key'}
+                      className="absolute right-0.5 w-8 h-8 flex items-center justify-center text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
+                    >
+                      {showKey ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Inline Model Row + Refresh / Info Icons */}
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-[56px_1fr] items-center gap-2">
+                    <label
+                      htmlFor="numa-model-name"
+                      className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] whitespace-nowrap"
+                    >
+                      模型名
+                    </label>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="relative flex items-center flex-1 min-w-0">
+                        <input
+                          id="numa-model-name"
+                          type="text"
+                          value={activeCfg.model}
+                          onChange={(e) => {
+                            setTestResult(null);
+                            onUpdateProviderConfig(activeId, { model: e.target.value });
+                          }}
+                          placeholder={activeMeta.modelPlaceholder}
+                          className={`w-full h-9 pl-3 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+                            fetchedModels.length > 0 ? 'pr-8' : 'pr-2.5'
+                          }`}
+                        />
+                        {fetchedModels.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setModelPickerOpen((v) => !v)}
+                            aria-expanded={modelPickerOpen}
+                            aria-label="展开已抓取模型列表"
+                            className="absolute right-0.5 w-7 h-7 flex items-center justify-center rounded-lg text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
+                          >
+                            <ChevronDown
+                              className={`w-3.5 h-3.5 transition-transform duration-200 ease-out ${
+                                modelPickerOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={fetchingModels}
+                        onClick={handleManualFetchModels}
+                        title={
+                          fetchedModels.length > 0
+                            ? `刷新模型列表 (${fetchedModels.length})`
+                            : '抓取可用模型列表'
+                        }
+                        aria-label="抓取模型"
+                        className="w-8 h-9 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] flex items-center justify-center text-[#2563EB] dark:text-[#60A5FA] shrink-0 disabled:opacity-50 numa-press"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${fetchingModels ? 'animate-spin' : ''}`}
+                        />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setModelHintOpen((v) => !v)}
+                        aria-expanded={modelHintOpen}
+                        aria-label="查看模型与协议说明"
+                        className={`w-8 h-9 rounded-xl border flex items-center justify-center shrink-0 transition-colors numa-press ${
+                          modelHintOpen
+                            ? 'border-[#2563EB]/50 bg-[#EFF6FF] dark:bg-[#1E3A8A]/25 text-[#2563EB] dark:text-[#60A5FA]'
+                            : 'border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] text-[#71717A] dark:text-[#A1A1AA]'
+                        }`}
+                      >
+                        <Info className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    className="numa-collapse"
+                    data-open={modelPickerOpen && fetchedModels.length > 0}
+                  >
+                    <div className="numa-collapse-inner">
+                      <div className="rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] overflow-hidden">
+                        {fetchedModels.length > 6 && (
+                          <div className="p-2 border-b border-[#EAEAEA] dark:border-white/[0.06] flex items-center gap-2">
+                            <Search className="w-3.5 h-3.5 text-[#A1A1AA] shrink-0" />
+                            <input
+                              type="text"
+                              value={modelSearch}
+                              onChange={(e) => setModelSearch(e.target.value)}
+                              placeholder="筛选已抓取模型..."
+                              className="w-full bg-transparent text-xs text-[#09090B] dark:text-[#FAFAFA] placeholder:text-[#A1A1AA] focus:outline-none"
+                            />
+                          </div>
+                        )}
+
+                        <div className="max-h-40 overflow-y-auto numa-scroll divide-y divide-[#EAEAEA] dark:divide-white/[0.06]">
+                          {filteredModels.length === 0 ? (
+                            <div className="py-3 text-center text-xs text-[#71717A] dark:text-[#A1A1AA]">
+                              未匹配到模型，可在上方输入框手动指定
+                            </div>
+                          ) : (
+                            filteredModels.map((m) => {
+                              const isCurrent = m.id === activeCfg.model.trim();
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() => {
+                                    onUpdateProviderConfig(activeId, { model: m.id });
+                                    setModelPickerOpen(false);
+                                    setTestResult(null);
+                                  }}
+                                  className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left transition-colors ${
+                                    isCurrent
+                                      ? 'bg-white dark:bg-[#1C1C22]'
+                                      : 'hover:bg-white/70 dark:hover:bg-[#1C1C22]/60'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-xs font-medium font-num text-[#09090B] dark:text-[#FAFAFA] truncate">
+                                        {m.id}
+                                      </span>
+                                      {m.supportsThinking && (
+                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#2563EB]/10 text-[#2563EB] dark:bg-[#3B82F6]/15 dark:text-[#60A5FA] text-[10px] font-medium shrink-0">
+                                          <Sparkles className="w-2.5 h-2.5" />
+                                          思考
+                                        </span>
+                                      )}
+                                    </div>
+                                    {m.displayName && m.displayName !== m.id && (
+                                      <div className="text-[10.5px] text-[#71717A] dark:text-[#A1A1AA] truncate">
+                                        {m.displayName}
+                                      </div>
+                                    )}
+                                  </div>
+                                  {isCurrent && (
+                                    <Check className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+                                  )}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {modelNotInFetchedList && (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[#F4F5F8] dark:bg-white/[0.04] border border-[#EAEAEA] dark:border-white/[0.07] text-[11px]">
+                      <span className="text-[#71717A] dark:text-[#A1A1AA] truncate">
+                        不在已抓取列表中
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUpdateProviderConfig(activeId, {
+                            model: fetchedModels[0].id,
+                          });
+                          setTestResult(null);
+                        }}
+                        className="font-num font-medium text-[#2563EB] dark:text-[#60A5FA] shrink-0 hover:underline"
+                      >
+                        改用 {fetchedModels[0].id}
+                      </button>
+                    </div>
                   )}
-                </button>
-              </div>
-            </div>
 
-            {/* Model Selection */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="numa-model-name"
-                  className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
-                >
-                  模型名称
-                </label>
-                <button
-                  type="button"
-                  disabled={fetchingModels}
-                  onClick={handleManualFetchModels}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] dark:text-[#60A5FA] hover:opacity-80 disabled:opacity-50 transition-opacity"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${fetchingModels ? 'animate-spin' : ''}`}
-                  />
-                  <span>
-                    {fetchingModels
-                      ? '抓取中...'
-                      : fetchedModels.length > 0
-                        ? `刷新 (${fetchedModels.length})`
-                        : '抓取模型'}
-                  </span>
-                </button>
-              </div>
+                  {fetchResult && (
+                    <p
+                      className={`text-[11px] leading-snug ${
+                        fetchResult.ok
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {fetchResult.message}
+                    </p>
+                  )}
 
-              <div className="relative flex items-center">
-                <input
-                  id="numa-model-name"
-                  type="text"
-                  value={activeCfg.model}
-                  onChange={(e) => {
-                    setTestResult(null);
-                    onUpdateProviderConfig(activeId, { model: e.target.value });
-                  }}
-                  placeholder={activeMeta.modelPlaceholder}
-                  className={`w-full h-10 pl-3 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500 ${
-                    fetchedModels.length > 0 ? 'pr-10' : 'pr-3'
-                  }`}
-                />
-                {fetchedModels.length > 0 && (
+                  {modelHintOpen && (
+                    <div className="rounded-xl bg-[#F4F5F8] dark:bg-white/[0.04] border border-[#E4E4E7]/80 dark:border-white/[0.06] px-2.5 py-2 text-[11px] text-[#52525B] dark:text-[#A1A1AA] leading-relaxed numa-pop-in">
+                      {activeMeta.hint}（密钥仅存本地设备，支持 Google AI Studio 原生直连与 OpenAI 兼容协议。）
+                    </div>
+                  )}
+                </div>
+
+                {/* Collapsible Advanced Settings (Thinking Depth + Base URL) */}
+                <div className="pt-1.5 border-t border-[#EAEAEA] dark:border-white/[0.06]">
                   <button
                     type="button"
-                    onClick={() => setModelPickerOpen((v) => !v)}
-                    aria-expanded={modelPickerOpen}
-                    aria-label="展开已抓取模型列表"
-                    className="absolute right-1 w-8 h-8 flex items-center justify-center rounded-lg text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
+                    onClick={() => setAdvancedOpen((v) => !v)}
+                    aria-expanded={advancedOpen}
+                    className="w-full py-1 flex items-center justify-between gap-2 text-xs text-[#71717A] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
                   >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span className="shrink-0">高级设置</span>
+                      <span className="px-1.5 py-0.5 rounded bg-[#F4F5F8] dark:bg-white/[0.06] text-[10px] font-num truncate max-w-[140px]">
+                        {thinkingInfo.badge}
+                      </span>
+                      {isCustomBaseUrl && activeId !== 'custom' && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#F4F4F5] dark:bg-white/[0.06] text-[10px] shrink-0">
+                          已改地址
+                        </span>
+                      )}
+                    </span>
                     <ChevronDown
-                      className={`w-4 h-4 transition-transform duration-200 ease-out ${
-                        modelPickerOpen ? 'rotate-180' : ''
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ease-out ${
+                        advancedOpen ? 'rotate-180' : ''
                       }`}
                     />
                   </button>
-                )}
-              </div>
 
-              <div
-                className="numa-collapse"
-                data-open={modelPickerOpen && fetchedModels.length > 0}
-              >
-                <div className="numa-collapse-inner">
-                  <div className="rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] overflow-hidden">
-                    {fetchedModels.length > 6 && (
-                      <div className="p-2 border-b border-[#EAEAEA] dark:border-white/[0.06] flex items-center gap-2">
-                        <Search className="w-3.5 h-3.5 text-[#A1A1AA] shrink-0" />
-                        <input
-                          type="text"
-                          value={modelSearch}
-                          onChange={(e) => setModelSearch(e.target.value)}
-                          placeholder="筛选已抓取模型..."
-                          className="w-full bg-transparent text-xs text-[#09090B] dark:text-[#FAFAFA] placeholder:text-[#A1A1AA] focus:outline-none"
-                        />
-                      </div>
-                    )}
+                  <div className="numa-collapse" data-open={advancedOpen}>
+                    <div className="numa-collapse-inner">
+                      <div className="pt-2 pb-1 space-y-2.5">
+                        {/* Thinking Depth moved here (daily entry is on Diagnosis chip bar) */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA]">
+                              思考深度 (Thinking)
+                            </span>
+                            <span className="text-[10.5px] font-num text-[#71717A] dark:text-[#A1A1AA] truncate max-w-[160px]">
+                              {thinkingInfo.badge}
+                            </span>
+                          </div>
 
-                    <div className="max-h-48 overflow-y-auto numa-scroll divide-y divide-[#EAEAEA] dark:divide-white/[0.06]">
-                      {filteredModels.length === 0 ? (
-                        <div className="py-4 text-center text-xs text-[#71717A] dark:text-[#A1A1AA]">
-                          未匹配到模型，可在上方输入框手动指定
-                        </div>
-                      ) : (
-                        filteredModels.map((m) => {
-                          const isCurrent = m.id === activeCfg.model.trim();
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() => {
-                                onUpdateProviderConfig(activeId, { model: m.id });
-                                setModelPickerOpen(false);
+                          <div data-no-swipe="true">
+                            <SegmentedPager
+                              size="sm"
+                              ariaLabel="模型思考深度"
+                              value={effectiveThinkingMode}
+                              onChange={(val) => {
                                 setTestResult(null);
+                                onUpdateProviderConfig(activeId, { thinkingMode: val });
                               }}
-                              className={`w-full px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors ${
-                                isCurrent
-                                  ? 'bg-white dark:bg-[#1C1C22]'
-                                  : 'hover:bg-white/70 dark:hover:bg-[#1C1C22]/60'
-                              }`}
+                              items={thinkingOptions.map((opt) => ({
+                                id: opt.value,
+                                label: thinkingOptions.length >= 6 ? opt.shortLabel : opt.label,
+                              }))}
+                            />
+                          </div>
+
+                          <p className="text-[10.5px] text-[#71717A] dark:text-[#A1A1AA] leading-snug">
+                            {thinkingInfo.hint}
+                          </p>
+                        </div>
+
+                        <div className="space-y-1.5 pt-2 border-t border-[#EAEAEA] dark:border-white/[0.06]">
+                          <div className="flex items-center justify-between gap-2">
+                            <label
+                              htmlFor="numa-base-url"
+                              className="text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA]"
                             >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-xs font-medium font-num text-[#09090B] dark:text-[#FAFAFA] truncate">
-                                    {m.id}
-                                  </span>
-                                  {m.supportsThinking && (
-                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#2563EB]/10 text-[#2563EB] dark:bg-[#3B82F6]/15 dark:text-[#60A5FA] text-[10px] font-medium shrink-0">
-                                      <Sparkles className="w-2.5 h-2.5" />
-                                      思考
-                                    </span>
-                                  )}
-                                </div>
-                                {m.displayName && m.displayName !== m.id && (
-                                  <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate mt-0.5">
-                                    {m.displayName}
-                                  </div>
-                                )}
-                              </div>
-                              {isCurrent && (
-                                <Check className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
-                              )}
-                            </button>
-                          );
-                        })
-                      )}
+                              Base URL
+                            </label>
+                            {activeId !== 'custom' && (
+                              <button
+                                type="button"
+                                onClick={handleResetPreset}
+                                className="text-[11px] text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>恢复默认</span>
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            id="numa-base-url"
+                            type="url"
+                            value={activeCfg.baseUrl}
+                            onChange={(e) => {
+                              setTestResult(null);
+                              onUpdateProviderConfig(activeId, {
+                                baseUrl: e.target.value,
+                              });
+                            }}
+                            placeholder={
+                              activeMeta.defaultBaseUrl || 'https://api.example.com/v1'
+                            }
+                            className="w-full h-9 px-3 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                          <p className="text-[10.5px] text-[#71717A] dark:text-[#A1A1AA]">
+                            协议：
+                            {useGeminiNative
+                              ? 'Google AI Studio 原生 (generateContent)'
+                              : 'OpenAI Chat Completions'}
+                          </p>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
 
-              {modelNotInFetchedList && (
-                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F4F5F8] dark:bg-white/[0.04] border border-[#EAEAEA] dark:border-white/[0.07] text-[11px]">
-                  <span className="text-[#71717A] dark:text-[#A1A1AA] truncate">
-                    当前填写模型不在已抓取列表中
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onUpdateProviderConfig(activeId, {
-                        model: fetchedModels[0].id,
-                      });
-                      setTestResult(null);
-                    }}
-                    className="font-num font-medium text-[#2563EB] dark:text-[#60A5FA] shrink-0 hover:underline"
-                  >
-                    改用 {fetchedModels[0].id}
-                  </button>
-                </div>
-              )}
-
-              {fetchResult ? (
-                <p
-                  className={`text-[11px] leading-relaxed ${
-                    fetchResult.ok
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-rose-600 dark:text-rose-400'
-                  }`}
+                {/* Connection Test Button & Result */}
+                <button
+                  type="button"
+                  disabled={testing}
+                  onClick={handleTestConnection}
+                  className="numa-btn-primary numa-btn-h-sm w-full rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-xs font-medium flex items-center justify-center gap-1.5 disabled:opacity-50"
                 >
-                  {fetchResult.message}
-                </p>
-              ) : (
-                <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                  {activeMeta.hint}
-                </p>
-              )}
-            </div>
-
-            {/* Thinking Depth Selector */}
-            <div className="space-y-2 pt-2 border-t border-[#EAEAEA] dark:border-white/[0.06]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]">
-                  思考深度 (Thinking)
-                </span>
-                <span className="px-2 py-0.5 rounded bg-[#F4F5F8] dark:bg-white/[0.06] text-[11px] font-num text-[#52525B] dark:text-[#A1A1AA] truncate max-w-[190px]">
-                  {thinkingInfo.badge}
-                </span>
-              </div>
-
-              <div data-no-swipe="true">
-                <SegmentedPager
-                  size="sm"
-                  ariaLabel="模型思考深度"
-                  value={effectiveThinkingMode}
-                  onChange={(val) => {
-                    setTestResult(null);
-                    onUpdateProviderConfig(activeId, { thinkingMode: val });
-                  }}
-                  items={thinkingOptions.map((opt) => ({
-                    id: opt.value,
-                    label: thinkingOptions.length >= 6 ? opt.shortLabel : opt.label,
-                  }))}
-                />
-              </div>
-
-              <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
-                {thinkingInfo.hint}
-              </p>
-            </div>
-
-            {/* Collapsible Advanced Base URL */}
-            <div className="pt-1 border-t border-[#EAEAEA] dark:border-white/[0.06]">
-              <button
-                type="button"
-                onClick={() => setAdvancedOpen((v) => !v)}
-                aria-expanded={advancedOpen}
-                className="w-full py-1.5 flex items-center justify-between text-xs text-[#71717A] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
-              >
-                <span className="flex items-center gap-2">
-                  <span>高级设置 · 接口地址</span>
-                  {isCustomBaseUrl && activeId !== 'custom' && (
-                    <span className="px-1.5 py-0.5 rounded bg-[#F4F4F5] dark:bg-white/[0.06] text-[10px]">
-                      已修改
-                    </span>
-                  )}
-                </span>
-                <ChevronDown
-                  className={`w-4 h-4 transition-transform duration-200 ease-out ${
-                    advancedOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              <div className="numa-collapse" data-open={advancedOpen}>
-                <div className="numa-collapse-inner">
-                  <div className="pt-2 pb-1 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="numa-base-url"
-                        className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
-                      >
-                        Base URL
-                      </label>
-                      {activeId !== 'custom' && (
-                        <button
-                          type="button"
-                          onClick={handleResetPreset}
-                          className="text-[11px] text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] flex items-center gap-1 whitespace-nowrap"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>恢复默认模板</span>
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      id="numa-base-url"
-                      type="url"
-                      value={activeCfg.baseUrl}
-                      onChange={(e) => {
-                        setTestResult(null);
-                        onUpdateProviderConfig(activeId, {
-                          baseUrl: e.target.value,
-                        });
-                      }}
-                      placeholder={
-                        activeMeta.defaultBaseUrl || 'https://api.example.com/v1'
-                      }
-                      className="w-full h-10 px-3 rounded-xl border border-[#EAEAEA] dark:border-white/[0.08] bg-[#F4F5F8] dark:bg-[#131317] text-xs font-num text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                    <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                      当前识别协议：
-                      {useGeminiNative
-                        ? 'Google AI Studio 原生 REST (generateContent)'
-                        : 'OpenAI Chat Completions (/chat/completions)'}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Connection Test Button & Result */}
-            <button
-              type="button"
-              disabled={testing}
-              onClick={handleTestConnection}
-              className="numa-btn-primary w-full h-11 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {testing ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>正在测试接口连通性...</span>
-                </>
-              ) : (
-                <>
-                  <PlugZap className="w-4 h-4" />
-                  <span>测试连接</span>
-                </>
-              )}
-            </button>
-
-            {testResult ? (
-              <div
-                role="status"
-                className={`rounded-xl border p-3 text-xs flex items-start gap-2.5 numa-pop-in ${
-                  testResult.ok
-                    ? 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
-                    : 'border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
-                }`}
-              >
-                {testResult.ok ? (
-                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                )}
-                <span className="leading-relaxed break-words">
-                  {testResult.message}
-                </span>
-              </div>
-            ) : (
-              activeCfg.lastVerified &&
-              activeCfg.lastVerified.model === activeModel && (
-                <div
-                  className={`rounded-xl border p-3 text-xs flex items-start gap-2 ${
-                    activeCfg.lastVerified.ok
-                      ? 'border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300'
-                      : 'border-rose-500/30 bg-rose-50/60 dark:bg-rose-950/20 text-rose-700 dark:text-rose-300'
-                  }`}
-                >
-                  {activeCfg.lastVerified.ok ? (
-                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  {testing ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>正在测试连通性...</span>
+                    </>
                   ) : (
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <>
+                      <PlugZap className="w-3.5 h-3.5" />
+                      <span>测试连接</span>
+                    </>
                   )}
-                  <span className="leading-relaxed break-words font-num">
-                    {activeCfg.lastVerified.ok
-                      ? `已实测可用 · ${
-                          activeCfg.lastVerified.resolvedModel ??
-                          activeCfg.lastVerified.model
-                        }${
-                          typeof activeCfg.lastVerified.latencyMs === 'number'
-                            ? ` · ${activeCfg.lastVerified.latencyMs}ms`
-                            : ''
-                        }（${new Date(activeCfg.lastVerified.testedAt).toLocaleString(
-                          'zh-CN',
-                          { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }
-                        )}）`
-                      : `上次实测失败：${activeCfg.lastVerified.error ?? '请检查配置与网络'}`}
-                  </span>
-                </div>
-              )
-            )}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => onChangeSubTab('network')}
-              className="w-full pt-1 flex items-center justify-between text-xs font-medium text-[#2563EB] dark:text-[#60A5FA] hover:opacity-80 transition-opacity"
-            >
-              <span>配置 Karing / VPN 代理与通道诊断？</span>
-              <span className="inline-flex items-center gap-1">
-                <span>前往「网络」</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </span>
-            </button>
-          </section>
+                {testResult ? (
+                  <div
+                    role="status"
+                    className={`rounded-xl border px-3 py-2 text-[11px] flex items-start gap-2 numa-pop-in ${
+                      testResult.ok
+                        ? 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                        : 'border-rose-500/40 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    {testResult.ok ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    )}
+                    <span className="leading-snug break-words">
+                      {testResult.message}
+                    </span>
+                  </div>
+                ) : (
+                  activeCfg.lastVerified &&
+                  activeCfg.lastVerified.model === activeModel && (
+                    <div
+                      className={`rounded-xl border px-3 py-2 text-[11px] flex items-start gap-2 ${
+                        activeCfg.lastVerified.ok
+                          ? 'border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300'
+                          : 'border-rose-500/30 bg-rose-50/60 dark:bg-rose-950/20 text-rose-700 dark:text-rose-300'
+                      }`}
+                    >
+                      {activeCfg.lastVerified.ok ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      )}
+                      <span className="leading-snug break-words font-num">
+                        {activeCfg.lastVerified.ok
+                          ? `已实测 · ${
+                              activeCfg.lastVerified.resolvedModel ??
+                              activeCfg.lastVerified.model
+                            }${
+                              typeof activeCfg.lastVerified.latencyMs === 'number'
+                                ? ` · ${activeCfg.lastVerified.latencyMs}ms`
+                                : ''
+                            }`
+                          : `上次失败：${activeCfg.lastVerified.error ?? '请检查配置与网络'}`}
+                      </span>
+                    </div>
+                  )
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => onChangeSubTab('network')}
+                  className="w-full pt-0.5 flex items-center justify-between text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA] hover:opacity-80 transition-opacity"
+                >
+                  <span className="text-[#71717A] dark:text-[#A1A1AA]">
+                    Karing / VPN 代理设置
+                  </span>
+                  <span className="inline-flex items-center gap-0.5">
+                    <span>前往网络</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </span>
+                </button>
+              </section>
             ),
           },
           {

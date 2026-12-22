@@ -36,7 +36,10 @@ export function BottomNav({
       aria-label="主导航"
       className="shrink-0 relative z-30 w-full numa-nav-dock pb-safe"
     >
-      <div className="relative grid grid-cols-5 h-[60px] mx-1.5">
+      <div
+        className="relative grid grid-cols-5 mx-1.5"
+        style={{ height: 'var(--numa-nav-h, 58px)' }}
+      >
         {/* Sliding capsule & top cobalt accent bar */}
         <div
           aria-hidden="true"
@@ -48,7 +51,7 @@ export function BottomNav({
           }}
         >
           <span className="numa-nav-beam absolute top-0" />
-          <div className="w-[82%] h-[46px] rounded-xl bg-[#09090B]/[0.055] dark:bg-white/[0.085] border border-black/[0.04] dark:border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-transform duration-200" />
+          <div className="w-[82%] h-[calc(100%-10px)] rounded-xl bg-[#09090B]/[0.055] dark:bg-white/[0.085] border border-black/[0.04] dark:border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-transform duration-200" />
         </div>
 
         {TABS.map((tab) => {

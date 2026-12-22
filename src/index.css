@@ -10,6 +10,31 @@
     --ease-spring: cubic-bezier(0.2, 0.9, 0.25, 1);
     --ease-dock: cubic-bezier(0.32, 0.72, 0, 1);
     --ease-dock-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
+
+    /* Responsive vertical density tokens */
+    --numa-pad-x: 1.25rem;
+    --numa-pad-card: 1.125rem;
+    --numa-pad-card-sm: 0.9375rem;
+    --numa-gap-stack: 0.875rem;
+    --numa-btn-h: 2.875rem;
+    --numa-btn-h-sm: 2.5rem;
+    --numa-pt-safe: max(0.75rem, env(safe-area-inset-top));
+    --numa-pb-safe: max(0.5rem, env(safe-area-inset-bottom));
+    --numa-nav-h: 58px;
+  }
+
+  @media (max-height: 720px) {
+    :root {
+      --numa-pad-x: 0.875rem;
+      --numa-pad-card: 0.75rem;
+      --numa-pad-card-sm: 0.75rem;
+      --numa-gap-stack: 0.5625rem;
+      --numa-btn-h: 2.5rem;
+      --numa-btn-h-sm: 2.25rem;
+      --numa-pt-safe: max(0.5rem, env(safe-area-inset-top));
+      --numa-pb-safe: max(0.375rem, env(safe-area-inset-bottom));
+      --numa-nav-h: 50px;
+    }
   }
 
   html {
@@ -342,7 +367,7 @@
 }
 
 .pt-safe {
-  padding-top: max(1rem, env(safe-area-inset-top));
+  padding-top: var(--numa-pt-safe);
 }
 
 .pt-safe-bar {
@@ -350,7 +375,65 @@
 }
 
 .pb-safe {
-  padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+  padding-bottom: var(--numa-pb-safe);
+}
+
+.numa-px {
+  padding-left: var(--numa-pad-x);
+  padding-right: var(--numa-pad-x);
+}
+
+.numa-card-pad {
+  padding: var(--numa-pad-card);
+}
+
+.numa-card-pad-sm {
+  padding: var(--numa-pad-card-sm);
+}
+
+.numa-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--numa-gap-stack);
+}
+
+.numa-btn-h {
+  height: var(--numa-btn-h);
+}
+
+.numa-btn-h-sm {
+  height: var(--numa-btn-h-sm);
+}
+
+.numa-vp-content {
+  padding-left: var(--numa-pad-x);
+  padding-right: var(--numa-pad-x);
+  padding-bottom: var(--numa-gap-stack);
+  display: flex;
+  flex-direction: column;
+  gap: var(--numa-gap-stack);
+}
+
+.numa-cal-cell {
+  height: 2rem;
+}
+
+@media (max-height: 720px) {
+  .numa-hide-short {
+    display: none !important;
+  }
+
+  .numa-cal-cell {
+    height: 1.75rem;
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 @keyframes numa-caret-blink {

@@ -1,5 +1,58 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+
+export interface AutoPageSizeOptions {
+  reservedHeight?: number;
+  min?: number;
+  max?: number;
+  fallback?: number;
+}
+
+/**
+ * Computes how many list rows fit inside a measured container without causing vertical scroll.
+ * Always attach containerRef to a bounded flex-1 wrapper whose height does NOT depend on row count.
+ */
+export function useAutoPageSize(
+  containerRef: RefObject<HTMLElement | null>,
+  rowHeight: number,
+  options: AutoPageSizeOptions = {}
+): number {
+  const {
+    reservedHeight = 0,
+    min = 2,
+    max = 10,
+    fallback = 4,
+  } = options;
+  const [pageSize, setPageSize] = useState(fallback);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const recalc = (height: number) => {
+      if (height <= 0) return;
+      const available = Math.max(0, height - reservedHeight);
+      const next = Math.max(
+        min,
+        Math.min(max, Math.floor(available / Math.max(1, rowHeight)))
+      );
+      setPageSize((prev) => (prev === next ? prev : next));
+    };
+
+    recalc(el.clientHeight);
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        recalc(entry.contentRect.height);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [containerRef, rowHeight, reservedHeight, min, max]);
+
+  return pageSize;
+}
 
 export function usePagination<T>(
   items: T[],
@@ -54,6 +107,7 @@ interface ListPagerProps {
   page: number;
   totalPages: number;
   onChange: (page: number) => void;
+  compact?: boolean;
   className?: string;
 }
 
@@ -61,13 +115,16 @@ export function ListPager({
   page,
   totalPages,
   onChange,
+  compact = false,
   className = '',
 }: ListPagerProps) {
   if (totalPages <= 1) return null;
 
   return (
     <div
-      className={`flex items-center justify-between gap-2 pt-2.5 ${className}`}
+      className={`shrink-0 flex items-center justify-between gap-2 ${
+        compact ? 'pt-1.5' : 'pt-2'
+      } ${className}`}
       role="navigation"
       aria-label="列表分页"
     >
@@ -75,7 +132,9 @@ export function ListPager({
         type="button"
         disabled={page <= 0}
         onClick={() => onChange(Math.max(0, page - 1))}
-        className="inline-flex items-center gap-0.5 px-2.5 h-8 rounded-lg border border-[#E4E4E7] dark:border-white/[0.08] bg-white/80 dark:bg-[#141418] text-[11px] font-medium text-[#3F3F46] dark:text-[#D4D4D8] disabled:opacity-35 numa-press"
+        className={`inline-flex items-center gap-0.5 rounded-lg border border-[#E4E4E7] dark:border-white/[0.08] bg-white/80 dark:bg-[#141418] text-[11px] font-medium text-[#3F3F46] dark:text-[#D4D4D8] disabled:opacity-35 numa-press ${
+          compact ? 'px-2 h-6' : 'px-2.5 h-7'
+        }`}
       >
         <ChevronLeft className="w-3.5 h-3.5" />
         <span>上一页</span>
@@ -108,7 +167,9 @@ export function ListPager({
         type="button"
         disabled={page >= totalPages - 1}
         onClick={() => onChange(Math.min(totalPages - 1, page + 1))}
-        className="inline-flex items-center gap-0.5 px-2.5 h-8 rounded-lg border border-[#E4E4E7] dark:border-white/[0.08] bg-white/80 dark:bg-[#141418] text-[11px] font-medium text-[#3F3F46] dark:text-[#D4D4D8] disabled:opacity-35 numa-press"
+        className={`inline-flex items-center gap-0.5 rounded-lg border border-[#E4E4E7] dark:border-white/[0.08] bg-white/80 dark:bg-[#141418] text-[11px] font-medium text-[#3F3F46] dark:text-[#D4D4D8] disabled:opacity-35 numa-press ${
+          compact ? 'px-2 h-6' : 'px-2.5 h-7'
+        }`}
       >
         <span>下一页</span>
         <ChevronRight className="w-3.5 h-3.5" />

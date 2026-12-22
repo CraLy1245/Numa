@@ -95,8 +95,9 @@ export function PagedViewport({
             <div
               key={p.key}
               data-state={layerState}
+              data-page-key={p.key}
               aria-hidden={!isActive}
-              className={`numa-page-layer overflow-y-auto overflow-x-hidden overscroll-contain numa-scroll ${contentClassName}`}
+              className={`numa-page-layer flex flex-col overflow-y-auto overflow-x-hidden overscroll-contain numa-scroll ${contentClassName}`}
             >
               {p.render()}
             </div>
@@ -111,9 +112,9 @@ export function PagedViewport({
       ref={scrollRef}
       onTouchStart={swipeEnabled ? handleTouchStart : undefined}
       onTouchEnd={swipeEnabled ? handleTouchEnd : undefined}
-      className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain numa-scroll ${className}`}
+      className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain numa-scroll flex flex-col ${className}`}
     >
-      <div key={pageKey} className={`numa-view-in ${contentClassName}`}>
+      <div key={pageKey} className={`numa-view-in flex-1 min-h-0 flex flex-col ${contentClassName}`}>
         {children}
       </div>
     </div>

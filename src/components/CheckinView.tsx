@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   CalendarCheck,
-  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -9,7 +8,6 @@ import {
   Flame,
   Play,
   Sparkles,
-  Target,
 } from 'lucide-react';
 import type { AIStagePlan, DailyCheckinRecord, SessionRecord } from '../types/numa';
 import {
@@ -19,6 +17,7 @@ import {
 } from '../engine/analytics';
 import { playFeedbackTone } from '../engine/sound';
 import { triggerHaptic } from '../engine/haptics';
+import { ListPager, usePagination } from './ListPager';
 import { PagedViewport } from './PagedViewport';
 
 interface CheckinViewProps {
@@ -34,11 +33,11 @@ interface CheckinViewProps {
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 
 const MODE_LABELS: Record<SessionRecord['mode'], string> = {
-  placement: '摸底测试',
-  plan: '阶段计划',
-  level: '阶梯自由练',
-  mistakes: '弱项特训',
-  review: '错题消灭',
+  placement: '摸底',
+  plan: '计划',
+  level: '自由练',
+  mistakes: '弱项',
+  review: '消灭',
 };
 
 function formatDateHeading(dateKey: string, todayKey: string): string {
@@ -124,6 +123,8 @@ export function CheckinView({
       status: 'none',
     };
 
+  const sessionPager = usePagination(selectedDay.sessions, 2, selectedDateKey);
+
   const todayPct = Math.min(
     100,
     Math.round(
@@ -170,16 +171,17 @@ export function CheckinView({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      {/* Fixed Header */}
-      <header className="shrink-0 px-5 pt-safe pb-2.5 flex items-center justify-between gap-2">
+      {/* Compact Header with inline streak summary */}
+      <header className="shrink-0 numa-px pt-safe pb-2 flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
+          <h1 className="text-lg font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA] leading-tight">
             每日打卡
           </h1>
-          <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5 font-num tabular-nums truncate">
-            {summary.today.isCheckedIn
-              ? `今日已打卡 · 当前连续 ${summary.currentStreak} 天`
-              : `今日已完成 ${summary.today.questions}/${summary.today.dailyTarget} 题 · 坚持即复利`}
+          <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] mt-0.5 font-num tabular-nums truncate flex items-center gap-1">
+            <Flame className="w-3 h-3 text-amber-500 shrink-0" />
+            <span>
+              连续 {summary.currentStreak} 天 · 最长 {summary.longestStreak} · 累计 {summary.totalCheckinDays}
+            </span>
           </p>
         </div>
 
@@ -197,256 +199,174 @@ export function CheckinView({
         activeIndex={0}
         pageCount={1}
         pageKey="checkin-main"
-        contentClassName="px-5 pb-4 space-y-3.5"
+        contentClassName="numa-vp-content"
       >
-        {/* Today Check-in Hero Card */}
-        <section className="numa-surface-hero rounded-2xl p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs text-[#71717A] dark:text-[#A1A1AA]">
-                <span>{formatDateHeading(summary.todayKey, summary.todayKey)}</span>
-              </div>
-              <h2 className="mt-1 text-base font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
-                {summary.today.isGoalMet
-                  ? '今日目标已达成，自动打卡成功'
-                  : summary.today.isCheckedIn
-                    ? '今日已完成打卡'
-                    : summary.today.questions > 0
-                      ? '今日练习进行中'
-                      : '今日尚未开始口算训练'}
-              </h2>
-            </div>
-
-            <div
-              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                summary.today.isCheckedIn
-                  ? 'bg-emerald-500/12 dark:bg-emerald-500/18 text-emerald-600 dark:text-emerald-400'
-                  : 'bg-[#2563EB]/10 dark:bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
-              }`}
-            >
-              {summary.today.isCheckedIn ? (
-                <CheckCircle2 className="w-5 h-5" />
-              ) : (
-                <CalendarCheck className="w-5 h-5" />
-              )}
-            </div>
-          </div>
-
-          {/* Progress Bar */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-[#71717A] dark:text-[#A1A1AA]">
-                今日题量目标
-              </span>
-              <span className="font-num tabular-nums font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                {summary.today.questions}/{summary.today.dailyTarget} 题
-                <span className="text-[#71717A] dark:text-[#A1A1AA] font-normal ml-1.5">
-                  ({todayPct}%)
-                </span>
-              </span>
-            </div>
-            <div className="w-full h-1.5 rounded-full bg-[#EFEFF2] dark:bg-[#1A1A20] overflow-hidden">
+        {/* Compact Today Check-in Card (7-day strip removed to eliminate duplication with calendar) */}
+        <section className="shrink-0 numa-surface-hero rounded-2xl numa-card-pad-sm space-y-2.5">
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="min-w-0 flex items-center gap-2">
               <div
-                className={`numa-progress-fill h-full rounded-full ${
-                  summary.today.isGoalMet
-                    ? 'bg-emerald-500'
-                    : 'bg-[#2563EB] dark:bg-[#3B82F6]'
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                  summary.today.isCheckedIn
+                    ? 'bg-emerald-500/12 dark:bg-emerald-500/18 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-[#2563EB]/10 dark:bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
                 }`}
-                style={{ width: `${todayPct}%` }}
-              />
+              >
+                {summary.today.isCheckedIn ? (
+                  <CheckCircle2 className="w-4 h-4" />
+                ) : (
+                  <CalendarCheck className="w-4 h-4" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA] truncate">
+                  {summary.today.isGoalMet
+                    ? '今日目标已达成'
+                    : summary.today.isCheckedIn
+                      ? '今日已完成打卡'
+                      : summary.today.questions > 0
+                        ? '今日练习进行中'
+                        : '今日尚未开始训练'}
+                </h2>
+                <div className="text-[10.5px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] truncate">
+                  {formatDateHeading(summary.todayKey, summary.todayKey)}
+                </div>
+              </div>
+            </div>
+
+            <div className="text-right shrink-0 font-num tabular-nums">
+              <div className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                {summary.today.questions}/{summary.today.dailyTarget} 题
+              </div>
+              <div className="text-[10.5px] text-[#71717A] dark:text-[#A1A1AA]">
+                {todayPct}% 完成
+              </div>
             </div>
           </div>
 
-          {/* 7-Day Rhythm Strip */}
-          <div className="grid grid-cols-7 gap-1.5 pt-1">
-            {summary.recent7Days.map((d) => {
-              const dtParts = d.dateKey.split('-').map(Number);
-              const dt = new Date(
-                dtParts[0],
-                (dtParts[1] || 1) - 1,
-                dtParts[2] || 1,
-                12,
-                0,
-                0,
-                0
-              );
-              const wd = WEEKDAYS[(dt.getDay() + 6) % 7];
-              const isToday = d.dateKey === summary.todayKey;
-              return (
-                <button
-                  key={d.dateKey}
-                  type="button"
-                  onClick={() => {
-                    setSelectedDateKey(d.dateKey);
-                    setViewYear(dt.getFullYear());
-                    setViewMonth(dt.getMonth());
-                  }}
-                  className="flex flex-col items-center gap-1 py-1 rounded-xl hover:bg-[#F4F4F6] dark:hover:bg-white/[0.04] transition-colors"
-                >
-                  <span className="text-[10px] text-[#71717A] dark:text-[#A1A1AA]">
-                    {wd}
-                  </span>
-                  <span
-                    className={`w-7 h-7 rounded-lg flex items-center justify-center text-[11px] font-num tabular-nums font-semibold transition-colors ${
-                      d.status === 'goal_met'
-                        ? 'bg-emerald-600 dark:bg-emerald-500 text-white'
-                        : d.status === 'checked_in'
-                          ? 'bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/35'
-                          : d.status === 'practiced'
-                            ? 'bg-[#2563EB]/12 dark:bg-[#3B82F6]/20 text-[#2563EB] dark:text-[#60A5FA]'
-                            : 'bg-[#F4F5F8] dark:bg-white/[0.04] text-[#A1A1AA] dark:text-[#71717A]'
-                    } ${isToday ? 'ring-1.5 ring-[#2563EB] dark:ring-[#60A5FA] ring-offset-1 ring-offset-white dark:ring-offset-[#121216]' : ''}`}
-                  >
-                    {d.isCheckedIn ? (
-                      <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
-                    ) : (
-                      dtParts[2]
-                    )}
-                  </span>
-                </button>
-              );
-            })}
+          <div className="w-full h-1.5 rounded-full bg-[#EFEFF2] dark:bg-[#1A1A20] overflow-hidden">
+            <div
+              className={`numa-progress-fill h-full rounded-full ${
+                summary.today.isGoalMet
+                  ? 'bg-emerald-500'
+                  : 'bg-[#2563EB] dark:bg-[#3B82F6]'
+              }`}
+              style={{ width: `${todayPct}%` }}
+            />
           </div>
 
           {/* Primary Action & Daily Reflection Note */}
           {!summary.today.isCheckedIn ? (
-            <div className="space-y-2 pt-0.5">
+            <div className="space-y-1.5">
               {summary.today.questions > 0 ? (
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={handleStampToday}
-                    className="numa-btn-primary h-11 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-xs font-medium flex items-center justify-center gap-1.5"
+                    className="numa-btn-primary numa-btn-h-sm rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-xs font-medium flex items-center justify-center gap-1.5"
                   >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>立即完成今日打卡</span>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>完成今日打卡</span>
                   </button>
                   <button
                     type="button"
                     onClick={onStartPlanDrill}
-                    className="h-11 rounded-xl border border-[#E4E4E7] dark:border-white/[0.09] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] flex items-center justify-center gap-1.5 numa-press"
+                    className="numa-btn-h-sm rounded-xl border border-[#E4E4E7] dark:border-white/[0.09] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] flex items-center justify-center gap-1.5 numa-press"
                   >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>冲刺今日目标</span>
+                    <Play className="w-3 h-3 fill-current" />
+                    <span>冲刺目标</span>
                   </button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={onStartPlanDrill}
-                  className="numa-btn-primary w-full h-11 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-sm font-medium flex items-center justify-center gap-2"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>开始今日训练并打卡</span>
-                </button>
-              )}
-              {summary.today.questions === 0 && (
-                <button
-                  type="button"
-                  onClick={handleStampToday}
-                  className="w-full h-7 text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
-                >
-                  线下已完成口算？点此手动记一次今日打卡
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onStartPlanDrill}
+                    className="numa-btn-primary flex-1 numa-btn-h-sm rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-xs font-medium flex items-center justify-center gap-1.5"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>开始训练并打卡</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleStampToday}
+                    className="px-3 numa-btn-h-sm rounded-xl border border-[#E4E4E7] dark:border-white/[0.09] text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] shrink-0 numa-press"
+                  >
+                    手动打卡
+                  </button>
+                </div>
               )}
             </div>
           ) : (
-            <div className="space-y-2 pt-1 border-t border-[#EAEAEA]/80 dark:border-white/[0.06]">
+            <div className="space-y-1.5">
               <div className="flex items-center gap-2">
                 <input
                   type="text"
                   maxLength={80}
                   value={noteDraft}
                   onChange={(e) => setNoteDraft(e.target.value)}
-                  placeholder="记录今日心算手感或易错提醒（可选）..."
+                  placeholder="今日手感或易错提醒（可选）..."
                   aria-label="今日打卡备注"
-                  className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-[#F4F5F8] dark:bg-white/[0.05] border border-[#E4E4E7]/80 dark:border-white/[0.08] text-xs text-[#09090B] dark:text-[#FAFAFA] placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#2563EB] dark:focus:border-[#60A5FA]"
+                  className="flex-1 min-w-0 h-8 px-2.5 rounded-xl bg-[#F4F5F8] dark:bg-white/[0.05] border border-[#E4E4E7]/80 dark:border-white/[0.08] text-xs text-[#09090B] dark:text-[#FAFAFA] placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#2563EB] dark:focus:border-[#60A5FA]"
                 />
                 <button
                   type="button"
                   onClick={handleStampToday}
-                  className="px-3 h-9 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-xs font-medium shrink-0 numa-press"
+                  className="px-3 h-8 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-[11px] font-medium shrink-0 numa-press"
                 >
                   {noteSavedToast ? '已保存' : '保存'}
                 </button>
               </div>
               <div className="flex items-center justify-between text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                <span>
+                <span className="truncate font-num tabular-nums">
                   {summary.today.sessionsCount > 0
-                    ? `今日已练 ${summary.today.sessionsCount} 组 · 正确率 ${summary.today.accuracyPct}%`
-                    : '今日已手动打卡，可随时加练一组'}
+                    ? `已练 ${summary.today.sessionsCount} 组 · 正确率 ${summary.today.accuracyPct}%`
+                    : '今日已手动打卡，可随时加练'}
                 </span>
                 <button
                   type="button"
                   onClick={onOpenPlanDiagnosis}
-                  className="inline-flex items-center gap-1 font-medium text-[#2563EB] dark:text-[#60A5FA] hover:opacity-80"
+                  className="inline-flex items-center gap-1 font-medium text-[#2563EB] dark:text-[#60A5FA] hover:opacity-80 shrink-0 ml-2"
                 >
                   <Sparkles className="w-3 h-3" />
-                  <span>去累计分析</span>
+                  <span>去分析</span>
                 </button>
               </div>
             </div>
           )}
         </section>
 
-        {/* 3-Metric Streak Summary Strip */}
-        <section className="numa-surface grid grid-cols-3 rounded-2xl divide-x divide-[#EAEAEA]/80 dark:divide-white/[0.06]">
-          <div className="p-3.5">
-            <div className="flex items-center gap-1 text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-              <Flame className="w-3 h-3 text-amber-500" />
-              <span>当前连续</span>
-            </div>
-            <div className="mt-1 text-xl font-semibold font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-              {summary.currentStreak}
-              <span className="text-xs font-normal text-[#71717A] dark:text-[#A1A1AA] ml-0.5">
-                天
-              </span>
-            </div>
-          </div>
-          <div className="p-3.5">
-            <div className="flex items-center gap-1 text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-              <Target className="w-3 h-3 text-[#2563EB] dark:text-[#60A5FA]" />
-              <span>最长连胜</span>
-            </div>
-            <div className="mt-1 text-xl font-semibold font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-              {summary.longestStreak}
-              <span className="text-xs font-normal text-[#71717A] dark:text-[#A1A1AA] ml-0.5">
-                天
-              </span>
-            </div>
-          </div>
-          <div className="p-3.5">
-            <div className="flex items-center gap-1 text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-              <CalendarCheck className="w-3 h-3 text-emerald-500" />
-              <span>累计打卡</span>
-            </div>
-            <div className="mt-1 text-xl font-semibold font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-              {summary.totalCheckinDays}
-              <span className="text-xs font-normal text-[#71717A] dark:text-[#A1A1AA] ml-0.5">
-                天
-              </span>
-            </div>
-          </div>
-        </section>
-
-        {/* Monthly Check-in Calendar */}
-        <section className="numa-surface rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA] font-num tabular-nums">
-                {viewYear} 年 {viewMonth + 1} 月
-              </h3>
-              <p className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
+        {/* Combined Monthly Calendar + Selected Day Detail Card */}
+        <section className="flex-1 min-h-0 flex flex-col numa-surface rounded-2xl numa-card-pad-sm space-y-2">
+          {/* Month Header + inline Legend */}
+          <div className="shrink-0 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA] font-num tabular-nums whitespace-nowrap">
+                  {viewYear} 年 {viewMonth + 1} 月
+                </h3>
+                <div className="flex items-center gap-2 text-[10px] text-[#71717A] dark:text-[#A1A1AA]">
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    打卡
+                  </span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] dark:bg-[#60A5FA]" />
+                    练习
+                  </span>
+                </div>
+              </div>
+              <p className="text-[10.5px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
                 本月打卡 {monthlyStats.checkedDays} 天 · 累计 {monthlyStats.totalQuestions} 题
               </p>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 shrink-0">
               {!isViewingCurrentMonth && (
                 <button
                   type="button"
                   onClick={handleJumpToday}
-                  className="px-2 h-8 rounded-lg text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#F4F4F6] dark:hover:bg-white/[0.06]"
+                  className="px-2 h-7 rounded-lg text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA] hover:bg-[#F4F4F6] dark:hover:bg-white/[0.06]"
                 >
                   本月
                 </button>
@@ -455,33 +375,33 @@ export function CheckinView({
                 type="button"
                 onClick={handlePrevMonth}
                 aria-label="上一个月"
-                className="w-8 h-8 rounded-lg border border-[#EAEAEA] dark:border-white/[0.08] flex items-center justify-center text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] numa-press"
+                className="w-7 h-7 rounded-lg border border-[#EAEAEA] dark:border-white/[0.08] flex items-center justify-center text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] numa-press"
               >
-                <ChevronLeft className="w-4 h-4" />
+                <ChevronLeft className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
                 onClick={handleNextMonth}
                 disabled={isViewingCurrentMonth}
                 aria-label="下一个月"
-                className="w-8 h-8 rounded-lg border border-[#EAEAEA] dark:border-white/[0.08] flex items-center justify-center text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] disabled:opacity-35 numa-press"
+                className="w-7 h-7 rounded-lg border border-[#EAEAEA] dark:border-white/[0.08] flex items-center justify-center text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] disabled:opacity-35 numa-press"
               >
-                <ChevronRight className="w-4 h-4" />
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
 
           {/* Weekday Row */}
-          <div className="grid grid-cols-7 text-center text-[11px] font-medium text-[#71717A] dark:text-[#71717A]">
+          <div className="shrink-0 grid grid-cols-7 text-center text-[10.5px] font-medium text-[#71717A] dark:text-[#71717A]">
             {WEEKDAYS.map((wd) => (
-              <div key={wd} className="py-1">
+              <div key={wd} className="leading-none py-0.5">
                 {wd}
               </div>
             ))}
           </div>
 
           {/* Day Cells */}
-          <div className="grid grid-cols-7 gap-1">
+          <div className="shrink-0 grid grid-cols-7 gap-1">
             {calendarCells.map((cell) => {
               const isSelected = cell.dateKey === selectedDateKey;
               const st = cell.summary.status;
@@ -493,7 +413,7 @@ export function CheckinView({
                   onClick={() => setSelectedDateKey(cell.dateKey)}
                   aria-label={`${cell.dateKey}，${cell.summary.questions} 题`}
                   aria-pressed={isSelected}
-                  className={`relative h-10 rounded-xl flex flex-col items-center justify-center font-num tabular-nums transition-all ${
+                  className={`relative numa-cal-cell rounded-lg flex flex-col items-center justify-center font-num tabular-nums transition-all ${
                     !cell.inCurrentMonth
                       ? 'opacity-20 pointer-events-none text-[#71717A]'
                       : isSelected
@@ -513,11 +433,11 @@ export function CheckinView({
                       : ''
                   }`}
                 >
-                  <span className="text-xs leading-none">{cell.dayNumber}</span>
+                  <span className="text-[11.5px] leading-none">{cell.dayNumber}</span>
                   {cell.inCurrentMonth && st !== 'none' && (
                     <span
                       aria-hidden="true"
-                      className={`mt-1 w-1 h-1 rounded-full ${
+                      className={`mt-0.5 w-1 h-1 rounded-full ${
                         isSelected
                           ? 'bg-emerald-400 dark:bg-emerald-600'
                           : st === 'goal_met' || st === 'checked_in'
@@ -531,127 +451,99 @@ export function CheckinView({
             })}
           </div>
 
-          {/* Compact Legend */}
-          <div className="pt-2 border-t border-[#EAEAEA]/80 dark:border-white/[0.06] flex items-center justify-between text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-            <div className="flex items-center gap-3">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                已打卡 / 达标
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-[#2563EB] dark:bg-[#60A5FA]" />
-                已练习
-              </span>
-            </div>
-            <span className="font-num tabular-nums">点击日期查看详情</span>
-          </div>
-        </section>
-
-        {/* Selected Day Detail Card */}
-        <section className="numa-surface rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-              {formatDateHeading(selectedDay.dateKey, summary.todayKey)}
-            </div>
-            <span
-              className={`text-[11px] font-medium ${
-                selectedDay.isCheckedIn
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : selectedDay.questions > 0
-                    ? 'text-[#2563EB] dark:text-[#60A5FA]'
-                    : 'text-[#71717A] dark:text-[#A1A1AA]'
-              }`}
-            >
-              {selectedDay.isGoalMet
-                ? '目标达成'
-                : selectedDay.isCheckedIn
-                  ? '已打卡'
-                  : selectedDay.questions > 0
-                    ? '进行中'
-                    : '未打卡'}
-            </span>
-          </div>
-
-          {selectedDay.note && (
-            <div className="px-3 py-2 rounded-xl bg-[#F4F5F8] dark:bg-white/[0.04] text-xs text-[#3F3F46] dark:text-[#D4D4D8] leading-relaxed">
-              备注：{selectedDay.note}
-            </div>
-          )}
-
-          {selectedDay.sessions.length > 0 ? (
-            <>
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-xl bg-[#F4F5F8] dark:bg-white/[0.04] px-2.5 py-2">
-                  <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                    完成题量
-                  </div>
-                  <div className="mt-0.5 text-sm font-semibold font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-                    {selectedDay.questions} 题
-                  </div>
-                </div>
-                <div className="rounded-xl bg-[#F4F5F8] dark:bg-white/[0.04] px-2.5 py-2">
-                  <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                    当日正确率
-                  </div>
-                  <div className="mt-0.5 text-sm font-semibold font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-                    {selectedDay.accuracyPct}%
-                  </div>
-                </div>
-                <div className="rounded-xl bg-[#F4F5F8] dark:bg-white/[0.04] px-2.5 py-2">
-                  <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                    单题均耗
-                  </div>
-                  <div className="mt-0.5 text-sm font-semibold font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-                    {(selectedDay.avgMs / 1000).toFixed(2)}s
-                  </div>
-                </div>
+          {/* Embedded Selected Day Detail Panel */}
+          <div className="flex-1 min-h-0 flex flex-col pt-2 border-t border-[#EAEAEA]/80 dark:border-white/[0.06] space-y-1.5">
+            <div className="shrink-0 flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
+                  {formatDateHeading(selectedDay.dateKey, summary.todayKey)}
+                </span>
+                <span
+                  className={`font-medium shrink-0 ${
+                    selectedDay.isCheckedIn
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : selectedDay.questions > 0
+                        ? 'text-[#2563EB] dark:text-[#60A5FA]'
+                        : 'text-[#71717A] dark:text-[#A1A1AA]'
+                  }`}
+                >
+                  {selectedDay.isGoalMet
+                    ? '· 达标'
+                    : selectedDay.isCheckedIn
+                      ? '· 已打卡'
+                      : selectedDay.questions > 0
+                        ? '· 进行中'
+                        : '· 未打卡'}
+                </span>
               </div>
 
-              <div className="divide-y divide-[#EAEAEA] dark:divide-white/[0.06]">
-                {selectedDay.sessions.map((s) => (
-                  <div
-                    key={s.id}
-                    className="py-2.5 first:pt-1 last:pb-0 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
-                        {s.stageName}
-                      </div>
-                      <div className="mt-0.5 text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] flex items-center gap-1.5">
-                        <span>{MODE_LABELS[s.mode] ?? '练习'}</span>
-                        <span>·</span>
-                        <span className="inline-flex items-center gap-0.5">
-                          <Clock className="w-3 h-3" />
+              {selectedDay.sessions.length > 0 && (
+                <span className="font-num tabular-nums text-[#52525B] dark:text-[#A1A1AA] shrink-0">
+                  {selectedDay.questions}题 · {selectedDay.accuracyPct}% · {(selectedDay.avgMs / 1000).toFixed(1)}s
+                </span>
+              )}
+            </div>
+
+            {selectedDay.note && (
+              <div className="shrink-0 px-2.5 py-1 rounded-lg bg-[#F4F5F8] dark:bg-white/[0.04] text-[11px] text-[#3F3F46] dark:text-[#D4D4D8] truncate">
+                备注：{selectedDay.note}
+              </div>
+            )}
+
+            {selectedDay.sessions.length > 0 ? (
+              <div className="flex-1 min-h-0 flex flex-col justify-between overflow-y-auto numa-scroll">
+                <div className="divide-y divide-[#EAEAEA] dark:divide-white/[0.06]">
+                  {sessionPager.pageItems.map((s) => (
+                    <div
+                      key={s.id}
+                      className="py-1.5 first:pt-0.5 last:pb-0 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span className="px-1.5 py-0.5 rounded bg-[#F4F4F6] dark:bg-white/[0.06] text-[9.5px] font-medium text-[#52525B] dark:text-[#A1A1AA] shrink-0">
+                          {MODE_LABELS[s.mode] ?? '练习'}
+                        </span>
+                        <span className="text-[11.5px] font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                          {s.stageName}
+                        </span>
+                        <span className="numa-hide-short text-[10px] font-num tabular-nums text-[#A1A1AA] inline-flex items-center gap-0.5 shrink-0">
+                          <Clock className="w-2.5 h-2.5" />
                           {new Date(s.finishedAt || s.startedAt).toLocaleTimeString(
                             'zh-CN',
                             { hour: '2-digit', minute: '2-digit' }
                           )}
                         </span>
                       </div>
-                    </div>
-                    <div className="text-right shrink-0 font-num tabular-nums">
-                      <div className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                        {Math.round(s.accuracy * 100)}% · {s.totalQuestions}题
+                      <div className="text-right shrink-0 font-num tabular-nums text-[11px]">
+                        <span className="font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                          {Math.round(s.accuracy * 100)}%
+                        </span>
+                        <span className="text-[#71717A] dark:text-[#A1A1AA] ml-1">
+                          {s.totalQuestions}题 · {(s.avgMs / 1000).toFixed(1)}s
+                        </span>
                       </div>
-                      <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                        {(s.avgMs / 1000).toFixed(2)}s/题
-                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
+
+                <ListPager
+                  compact
+                  page={sessionPager.page}
+                  totalPages={sessionPager.totalPages}
+                  onChange={sessionPager.setPage}
+                />
               </div>
-            </>
-          ) : (
-            <div className="py-4 text-center space-y-1.5">
-              <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">
-                {selectedDay.isCheckedIn
-                  ? '当日已手动打卡，暂无线上刷题记录。'
-                  : selectedDay.dateKey === summary.todayKey
-                    ? '今日还没有训练记录，花 2 分钟完成一组即可点亮今日打卡。'
-                    : '该日期暂无练习记录。'}
-              </p>
-            </div>
-          )}
+            ) : (
+              <div className="flex-1 flex items-center justify-center py-2 text-center">
+                <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+                  {selectedDay.isCheckedIn
+                    ? '当日已手动打卡，暂无线上刷题记录。'
+                    : selectedDay.dateKey === summary.todayKey
+                      ? '完成一组训练即可点亮今日打卡。'
+                      : '该日期暂无练习记录。'}
+                </p>
+              </div>
+            )}
+          </div>
         </section>
       </PagedViewport>
     </div>
