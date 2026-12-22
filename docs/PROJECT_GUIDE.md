@@ -14,7 +14,7 @@
   1. **精确算术**：L5/L6 出题、权重归一化、答案校验与错因分类必须走 `decimal.js`；除法必须逆向生成保证有限整除；表达式乘除符号必须是 Unicode `×` 与 `÷`。
   2. **AI 思考档位保真**：`resolveTaskThinkingMode` **禁止**静默降级用户显式选择的档位（`minimal`/`low`/`medium`/`high`/`max`）；**唯一例外**是 DeepSeek 处于默认 `'auto'` 时返回 `'off'` 以防跑满 64K 默认额度。
   3. **Capacitor 工程不在仓库内**：没有本地 `android/` 目录，`NumaHttpPlugin.java` 与 `MainActivity.java` 均在 `.github/workflows/build-apk.yml` 中动态生成，且 `CapacitorHttp.enabled` 必须保持 `false` 以兼容 Karing TUN。
-  4. **无 URL 路由（仅 2 处 Portal 底部抽屉）**：所有视图通过 `App.tsx` 的 `TAB_ORDER`（5 个常驻 keep-alive 标签页）和 `activeDrill` 全屏接管驱动；增删主 Tab 必须同步改 `src/App.tsx` 与 `src/components/BottomNav.tsx`（`grid-cols-*` 与胶囊宽度）。因 `.numa-tab-panel` 使用 `transform` 创建了包含块，覆盖底部导航的底部抽屉（`PlanView` 诊断参数抽屉、`CoachPanel` 全部 23 题型抽屉）必须通过 `createPortal(..., document.body)` 渲染。
+  4. **无 URL 路由（仅 3 处 Portal 底部抽屉）**：所有视图通过 `App.tsx` 的 `TAB_ORDER`（5 个常驻 keep-alive 标签页）和 `activeDrill` 全屏接管驱动；增删主 Tab 必须同步改 `src/App.tsx` 与 `src/components/BottomNav.tsx`（`grid-cols-*` 与胶囊宽度）。因 `.numa-tab-panel` 使用 `transform` 创建了包含块，覆盖底部导航的底部抽屉与顶部提示（`PlanView` 诊断参数抽屉、`CoachPanel` 全部 23 题型抽屉、`BadgeEmblem` 徽章墙抽屉与 `CheckinView` 升级提示）必须通过 `createPortal(..., document.body)` 渲染。
   5. **双写持久化与密钥安全**：`saveNumaState` 同步写 `localStorage` 并异步镜像 IndexedDB；`ActiveDrillDraft` 仅存 `localStorage`（24h 过期）；导出备份默认清空 `apiKey` 且始终剥离 `lastVerified`。
   6. **发版规范**：改动准备发布 APK 时，同步递增 `package.json` 的 `version` 与 `src/components/SettingsView.tsx` 的兜底版本字符串；推送 `main` 后仅当 `v<version>` Release 不存在时才会自动构建发布。
   7. **双文档同步**：任何涉及功能、界面布局、数据模型或架构不变量的修改，提交时必须同步更新 `README.md` 与 `docs/PROJECT_GUIDE.md`。
@@ -73,7 +73,8 @@ Numa/
         ├── PagedViewport.tsx          # (122行) keep-alive 子分页弹性列容器（flex-col，保留滚动位置）
         ├── ListPager.tsx              # (179行) useAutoPageSize / usePagination Hook 与紧凑翻页器
         ├── TrainView.tsx              # (393行) 训练页（今日专注 / L1–L6 阶梯自由练）
-        ├── CheckinView.tsx            # (551行) 打卡页（页头内联连续天数、今日卡、月历内嵌当日详情与 2 条分页）
+        ├── BadgeEmblem.tsx            # 8 阶纯 SVG 打卡徽章（累计天数驱动）、进度工具函数与 Portal 徽章墙底部抽屉
+        ├── CheckinView.tsx            # 打卡页（页头迷你徽章与内联连续天数、升级提示、今日卡、月历内嵌当日详情与 2 条分页）
         ├── DrillSession.tsx           # (926行) 全屏做题接管页（轨迹追踪、后台暂停、三页结算）
         ├── NumericKeypad.tsx          # (189行) 4 列定制数字键盘（含跳过/确认双态）
         ├── PlanView.tsx               # (1131行) 计划页（单行页头、紧凑操作条 + Portal 参数抽屉、单条口诀轮播）
@@ -398,7 +399,8 @@ interface NumaState {
 | 组件 | 子分页 / 关键区域 | 核心交互与注意事项 |
 | --- | --- | --- |
 | **`TrainView`** | `focus`（今日专注）/ `levels`（阶梯自由练） | 未摸底引导 20 题摸底或跳过；已摸底展示计划进度与复刷队列入口；自由练支持 `10/15/20` 题量与 L1–L6 卡片（弱项倾角加权）。 |
-| **`CheckinView`** | 单屏双卡布局（`PagedViewport`） | 页头副标题内联展示 `连续/最长/累计` 天数；今日达标自动打卡/手动补签卡片（已移除重复的 7 日条，含备注输入 `maxLength=80`）；月历标题行合并图例，格高随屏高自动切换（`.numa-cal-cell`），选中日期详情与场次列表内嵌于月历卡底部（每页最多 2 条带分页）。 |
+| **`BadgeEmblem`** | 纯 SVG 徽章组件 + Portal 底部抽屉 | 8 阶累计打卡天数徽章（`1/7/14/30/60/100/200/365` 天，断签不降级），`+ − × ÷ √ π ∑ ∞` 口算符号与紫铜→幻彩曜石材质进阶；`BadgeWallSheet` 通过 `createPortal` 渲染，展示主徽章、进度条、4×2 徽章墙与解锁条件。 |
+| **`CheckinView`** | 单屏双卡布局（`PagedViewport`） | 页头左侧展示可点击迷你徽章与等级标签，副标题内联 `连续/最长/累计` 天数；升级时（`storageReady` 守卫 + 增量 `+1` 天）触发弹出动效、触感/音效与 Portal 顶部解锁提示；今日达标自动打卡/手动补签卡片（含备注输入 `maxLength=80`）；月历标题行合并图例，格高随屏高自动切换（`.numa-cal-cell`），选中日期详情与场次列表内嵌于月历卡底部（每页最多 2 条带分页）。 |
 | **`DrillSession`** | 作答态 / 结算三页（`summary`/`mistakes`/`traces`） | `visibilitychange` 后台自动暂停单题计时；草稿实时落盘；每题采集最多 30 步 `inputPath`；正确 `180ms` / 错误 `680ms` 延迟切题；桌面监听 `0-9 . Backspace Escape Enter`；结算支持跳转「前往 AI 累计分析与计划」及单题「学技巧」。 |
 | **`NumericKeypad`** | 4 列定制键帽 | `autoJudge && !hasValue` 时确认键变为「跳过」；有值时显示「提交/确认」。 |
 | **`PlanView`** | `stage` / `diagnosis` / `coach` | 单行页头合并分段胶囊与右侧上下文按钮（`coach` 页显示 `推荐` 刷新按钮，其余显示模型设置入口）。诊断页收为双行操作条（参数芯片 `● Gemini · 思考:默认 · 累计分析(N组) ▾` + 主按钮与 `ⓘ` 说明切换）；完整参数（测连通、7 档思考深度、分析模式、覆盖重算）在 `createPortal` 底部抽屉中调整；推荐芯片单行横滑；口诀改为 `1/N ‹ ›` 单条切换；归档列表接入 `useAutoPageSize`。 |

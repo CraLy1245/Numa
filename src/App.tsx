@@ -939,6 +939,8 @@ export default function App() {
                   checkins={state.checkins ?? {}}
                   currentPlan={state.currentPlan}
                   soundFeedback={state.settings.soundFeedback}
+                  isActive={activeTab === 'checkin'}
+                  storageReady={storageReady}
                   onCheckInDay={handleCheckInDay}
                   onStartPlanDrill={handleStartPlanDrill}
                   onOpenPlanDiagnosis={() => {

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CalendarCheck,
   CheckCircle2,
@@ -17,6 +18,13 @@ import {
 } from '../engine/analytics';
 import { playFeedbackTone } from '../engine/sound';
 import { triggerHaptic } from '../engine/haptics';
+import {
+  BADGE_TIERS,
+  BadgeEmblem,
+  BadgeWallSheet,
+  getBadgeTier,
+  type BadgeTier,
+} from './BadgeEmblem';
 import { ListPager, usePagination } from './ListPager';
 import { PagedViewport } from './PagedViewport';
 
@@ -25,6 +33,8 @@ interface CheckinViewProps {
   checkins: Record<string, DailyCheckinRecord>;
   currentPlan: AIStagePlan;
   soundFeedback: boolean;
+  isActive?: boolean;
+  storageReady?: boolean;
   onCheckInDay: (dateKey: string, note?: string) => void;
   onStartPlanDrill: () => void;
   onOpenPlanDiagnosis: () => void;
@@ -55,6 +65,8 @@ export function CheckinView({
   checkins,
   currentPlan,
   soundFeedback,
+  isActive = true,
+  storageReady = true,
   onCheckInDay,
   onStartPlanDrill,
   onOpenPlanDiagnosis,
@@ -79,6 +91,73 @@ export function CheckinView({
   const [selectedDateKey, setSelectedDateKey] = useState(summary.todayKey);
   const [noteDraft, setNoteDraft] = useState(summary.today.note ?? '');
   const [noteSavedToast, setNoteSavedToast] = useState(false);
+  const [badgeSheetOpen, setBadgeSheetOpen] = useState(false);
+  const [celebrateKey, setCelebrateKey] = useState(0);
+  const [toastTier, setToastTier] = useState<BadgeTier | null>(null);
+
+  const prevTotalDaysRef = useRef<number | null>(null);
+  const pendingUnlockTierRef = useRef<BadgeTier | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const lastFeedbackMsRef = useRef(0);
+
+  const currentBadge = useMemo(
+    () => getBadgeTier(summary.totalCheckinDays),
+    [summary.totalCheckinDays]
+  );
+
+  // Guard upgrade celebration against cold-start IDB hydration and bulk imports
+  useEffect(() => {
+    const totalDays = summary.totalCheckinDays;
+    if (!storageReady) {
+      prevTotalDaysRef.current = totalDays;
+      pendingUnlockTierRef.current = null;
+      return;
+    }
+
+    if (prevTotalDaysRef.current === null) {
+      prevTotalDaysRef.current = totalDays;
+      return;
+    }
+
+    const prevDays = prevTotalDaysRef.current;
+    if (totalDays !== prevDays) {
+      const delta = totalDays - prevDays;
+      const prevTier = getBadgeTier(prevDays);
+      const nextTier = getBadgeTier(totalDays);
+      prevTotalDaysRef.current = totalDays;
+      if (delta === 1 && nextTier && nextTier.lv > (prevTier?.lv ?? 0)) {
+        pendingUnlockTierRef.current = nextTier;
+      }
+    }
+
+    if (isActive && pendingUnlockTierRef.current) {
+      const unlocked = pendingUnlockTierRef.current;
+      pendingUnlockTierRef.current = null;
+      setCelebrateKey((k) => k + 1);
+      setToastTier(unlocked);
+      const now = Date.now();
+      if (now - lastFeedbackMsRef.current > 350) {
+        triggerHaptic('success');
+        playFeedbackTone('correct', soundFeedback);
+        lastFeedbackMsRef.current = now;
+      }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastTier(null);
+        toastTimerRef.current = null;
+      }, 3200);
+    }
+  }, [summary.totalCheckinDays, storageReady, isActive, soundFeedback]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Sync note input when today's stored note changes externally (e.g. import/reset)
   useEffect(() => {
@@ -161,6 +240,7 @@ export function CheckinView({
   };
 
   const handleStampToday = () => {
+    lastFeedbackMsRef.current = Date.now();
     triggerHaptic('success');
     playFeedbackTone('correct', soundFeedback);
     onCheckInDay(summary.todayKey, noteDraft.trim() || undefined);
@@ -169,20 +249,64 @@ export function CheckinView({
     window.setTimeout(() => setNoteSavedToast(false), 1800);
   };
 
+  const displayBadge = currentBadge ?? BADGE_TIERS[0];
+
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      {/* Compact Header with inline streak summary */}
+      {/* Compact Header with clickable mini badge & inline streak summary */}
       <header className="shrink-0 numa-px pt-safe pb-2 flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h1 className="text-lg font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA] leading-tight">
-            每日打卡
-          </h1>
-          <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] mt-0.5 font-num tabular-nums truncate flex items-center gap-1">
-            <Flame className="w-3 h-3 text-amber-500 shrink-0" />
-            <span>
-              连续 {summary.currentStreak} 天 · 最长 {summary.longestStreak} · 累计 {summary.totalCheckinDays}
-            </span>
-          </p>
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setBadgeSheetOpen(true)}
+            aria-label={
+              currentBadge
+                ? `查看打卡徽章，当前 Lv.${currentBadge.lv} ${currentBadge.name}`
+                : '查看打卡徽章，尚未解锁'
+            }
+            className="shrink-0 -ml-1 rounded-full numa-press focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#60A5FA]"
+          >
+            <div
+              key={celebrateKey}
+              className={celebrateKey > 0 ? 'numa-badge-pop' : undefined}
+            >
+              <BadgeEmblem
+                tier={displayBadge}
+                size={44}
+                locked={!currentBadge}
+                ribbon={false}
+                fx={Boolean(currentBadge)}
+              />
+            </div>
+          </button>
+
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h1 className="text-lg font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA] leading-tight shrink-0">
+                每日打卡
+              </h1>
+              <button
+                type="button"
+                onClick={() => setBadgeSheetOpen(true)}
+                className="shrink-0 px-1.5 py-0.5 rounded-md bg-[#F4F4F6] dark:bg-white/[0.06] text-[10px] font-semibold leading-none numa-press truncate"
+                style={{
+                  color: currentBadge
+                    ? currentBadge.holo
+                      ? '#B794F6'
+                      : currentBadge.ribbon[0]
+                    : '#71717A',
+                }}
+              >
+                {currentBadge ? `Lv.${currentBadge.lv} ${currentBadge.name}` : '待点亮'}
+              </button>
+            </div>
+            <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] mt-0.5 font-num tabular-nums truncate flex items-center gap-1">
+              <Flame className="w-3 h-3 text-amber-500 shrink-0" />
+              <span>
+                连续 {summary.currentStreak} 天 · 最长 {summary.longestStreak} · 累计 {summary.totalCheckinDays}
+              </span>
+            </p>
+          </div>
         </div>
 
         <button
@@ -546,6 +670,44 @@ export function CheckinView({
           </div>
         </section>
       </PagedViewport>
+
+      <BadgeWallSheet
+        open={badgeSheetOpen}
+        totalCheckinDays={summary.totalCheckinDays}
+        celebrateKey={celebrateKey}
+        onClose={() => setBadgeSheetOpen(false)}
+      />
+
+      {toastTier &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-x-0 top-0 z-50 flex justify-center px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pointer-events-none">
+            <button
+              type="button"
+              onClick={() => {
+                setToastTier(null);
+                setBadgeSheetOpen(true);
+              }}
+              className="pointer-events-auto numa-badge-toast w-full max-w-sm rounded-2xl bg-white dark:bg-[#141418] border border-[#E4E4E7] dark:border-white/[0.12] px-3 py-2.5 shadow-2xl flex items-center gap-2.5 text-left numa-press"
+            >
+              <div className="shrink-0">
+                <BadgeEmblem tier={toastTier} size={42} ribbon={false} fx />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                  解锁新徽章
+                </div>
+                <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
+                  Lv.{toastTier.lv}「{toastTier.name}」· {toastTier.metal}徽章 · 累计 {toastTier.days} 天
+                </div>
+              </div>
+              <span className="shrink-0 text-[10.5px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
+                查看
+              </span>
+            </button>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
