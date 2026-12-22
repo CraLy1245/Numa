@@ -75,7 +75,7 @@ export const PROVIDER_PRESETS: ProviderPresetMeta[] = [
     defaultBaseUrl: 'https://api.deepseek.com',
     defaultModel: 'deepseek-flash',
     modelPlaceholder: 'deepseek-flash',
-    hint: '高性价比中文模型（deepseek-flash / deepseek-v4-pro），默认自动关闭思考以节省额度，可按需切为低 / 高思考',
+    hint: '高性价比中文模型（deepseek-flash / deepseek-v4-pro），默认自动关闭思考以节省额度，可按需切为低 / 高 / 极致 (Max) 思考',
   },
   {
     id: 'qwen',
@@ -255,6 +255,33 @@ function pickThinkingOptions(values: ThinkingMode[]): ThinkingModeOption[] {
   return values.map((v) => THINKING_OPTION_MAP[v]);
 }
 
+function isGeminiHeliumModel(m: string): boolean {
+  return /^gemini-(4-)?helium\b/i.test(m);
+}
+
+function isGemini4NoXHighModel(m: string): boolean {
+  return /^gemini-4-(carbon|argon)\b/i.test(m);
+}
+
+function isGemini38Model(m: string): boolean {
+  return /^gemini-3\.8\b/i.test(m);
+}
+
+function isGemini3ProExactModel(m: string): boolean {
+  return /^gemini-3-pro\b/i.test(m);
+}
+
+function isDeepSeekDirectModel(
+  providerId: ProviderPresetId | undefined,
+  model: string
+): boolean {
+  return (
+    providerId === 'deepseek' ||
+    ((providerId === 'custom' || !providerId) &&
+      /(deepseek-flash|deepseek-v4)/i.test(model))
+  );
+}
+
 export function getThinkingOptionsForModel(
   providerId: ProviderPresetId | undefined,
   model: string,
@@ -298,12 +325,36 @@ export function getThinkingOptionsForModel(
         'max',
       ]);
     }
+    // Gemini Helium: minimal, low, medium, high (default), xhigh
+    if (isGeminiHeliumModel(m)) {
+      return pickThinkingOptions([
+        'auto',
+        'minimal',
+        'low',
+        'medium',
+        'high',
+        'max',
+      ]);
+    }
     if (/^gemini-3/.test(m)) {
+      // Gemini 3.8 Flash & Gemini 3.1 Pro: low, medium, high (no minimal)
+      if (isGemini38Model(m) || /^gemini-3\.1.*pro/.test(m)) {
+        return pickThinkingOptions(['auto', 'low', 'medium', 'high']);
+      }
+      // Gemini 3 Pro Preview: low, high only (no minimal, no medium)
+      if (isGemini3ProExactModel(m)) {
+        return pickThinkingOptions(['auto', 'low', 'high']);
+      }
       if (m.includes('pro')) {
         return pickThinkingOptions(['auto', 'low', 'medium', 'high']);
       }
       return pickThinkingOptions(['auto', 'minimal', 'low', 'medium', 'high']);
     }
+    // Gemini 4 Carbon / Argon: low, medium (default), high (no minimal, no xhigh)
+    if (isGemini4NoXHighModel(m)) {
+      return pickThinkingOptions(['auto', 'low', 'medium', 'high']);
+    }
+    // Gemini 4 Neon / Hydrogen / other 4+: low, medium, high (default), xhigh (no minimal)
     if (/^gemini-[4-9]/.test(m)) {
       return pickThinkingOptions(['auto', 'low', 'medium', 'high', 'max']);
     }
@@ -320,8 +371,9 @@ export function getThinkingOptionsForModel(
 
   const m = model.trim().toLowerCase();
 
-  if (providerId === 'deepseek') {
-    return pickThinkingOptions(['auto', 'off', 'low', 'high']);
+  // Official DeepSeek API (deepseek-flash / deepseek-v4-pro): none, low, high, max
+  if (isDeepSeekDirectModel(providerId, m)) {
+    return pickThinkingOptions(['auto', 'off', 'low', 'high', 'max']);
   }
 
   if (providerId === 'qwen' || providerId === 'siliconflow') {
@@ -471,7 +523,12 @@ export function resolveMaxOutputTokens(
   task: AITaskKind,
   thinkingMode: ThinkingMode,
   isThinkingOn: boolean,
-  explicitThinkingBudget?: number
+  explicitThinkingBudget?: number,
+  modelContext?: {
+    providerId?: ProviderPresetId;
+    model?: string;
+    baseUrl?: string;
+  }
 ): number {
   let baseAnswerTokens: number;
   switch (task) {
@@ -504,35 +561,69 @@ export function resolveMaxOutputTokens(
     return baseAnswerTokens;
   }
 
-  let thinkingHeadroom: number;
   if (
     typeof explicitThinkingBudget === 'number' &&
     Number.isFinite(explicitThinkingBudget) &&
     explicitThinkingBudget > 0
   ) {
-    thinkingHeadroom = Math.round(explicitThinkingBudget);
-  } else {
-    switch (thinkingMode) {
-      case 'minimal':
-        thinkingHeadroom = 1024;
-        break;
-      case 'low':
-        thinkingHeadroom = 2048;
-        break;
-      case 'medium':
-        thinkingHeadroom = 6144;
-        break;
-      case 'high':
-        thinkingHeadroom = 18432;
-        break;
-      case 'max':
-        thinkingHeadroom = 26624;
-        break;
-      case 'auto':
-      default:
-        thinkingHeadroom = 8192;
-        break;
+    return Math.min(65536, baseAnswerTokens + Math.round(explicitThinkingBudget));
+  }
+
+  // Model-aware official synchronous output ceilings (thinking + final answer share this cap)
+  if (modelContext?.model) {
+    const rawModel = modelContext.model.trim();
+    if (isGeminiNativeProvider(modelContext.providerId, modelContext.baseUrl ?? '')) {
+      const m = normalizeGeminiModelId(rawModel).toLowerCase();
+      // Gemini 4 Carbon / Argon: Google recommends at least 32,768 (non-stream sync cap)
+      if (isGemini4NoXHighModel(m)) {
+        return 32768;
+      }
+      // Gemini Helium / Gemini 4 Neon / Hydrogen / Gemini 3.x: 65,536 sync output cap
+      if (isGeminiHeliumModel(m) || /^gemini-[3-9]/.test(m)) {
+        if (thinkingMode === 'minimal') {
+          return Math.max(baseAnswerTokens + 1024, 2048);
+        }
+        if (thinkingMode === 'low') {
+          return Math.max(baseAnswerTokens + 4096, 8192);
+        }
+        if (thinkingMode === 'medium') {
+          return 32768;
+        }
+        return 65536;
+      }
+    } else if (isDeepSeekDirectModel(modelContext.providerId, rawModel)) {
+      // DeepSeek V4.1 Flash / V4 Pro support up to 384K (393216) max_tokens
+      if (thinkingMode === 'minimal' || thinkingMode === 'low') {
+        return Math.max(baseAnswerTokens + 4096, 8192);
+      }
+      if (thinkingMode === 'max') {
+        return 131072;
+      }
+      return 65536;
     }
+  }
+
+  let thinkingHeadroom: number;
+  switch (thinkingMode) {
+    case 'minimal':
+      thinkingHeadroom = 1024;
+      break;
+    case 'low':
+      thinkingHeadroom = 2048;
+      break;
+    case 'medium':
+      thinkingHeadroom = 6144;
+      break;
+    case 'high':
+      thinkingHeadroom = 18432;
+      break;
+    case 'max':
+      thinkingHeadroom = 26624;
+      break;
+    case 'auto':
+    default:
+      thinkingHeadroom = 8192;
+      break;
   }
 
   return Math.min(65536, baseAnswerTokens + thinkingHeadroom);
@@ -580,8 +671,33 @@ export function buildGeminiThinkingConfig(
     return { thinkingBudget: 24576 };
   }
 
-  // Gemini 3 series uses thinkingLevel (Pro min LOW; Flash allows MINIMAL)
+  // Gemini Helium supports minimal, low, medium, high (default), xhigh
+  if (isGeminiHeliumModel(m)) {
+    if (mode === 'off' || mode === 'minimal') return { thinkingLevel: 'MINIMAL' };
+    if (mode === 'low') return { thinkingLevel: 'LOW' };
+    if (mode === 'medium') return { thinkingLevel: 'MEDIUM' };
+    if (mode === 'high') return { thinkingLevel: 'HIGH' };
+    return { thinkingLevel: 'XHIGH' };
+  }
+
+  // Gemini 3 series uses thinkingLevel
   if (/^gemini-3/.test(m)) {
+    // Gemini 3.8 Flash rejects MINIMAL; supports LOW / MEDIUM / HIGH
+    if (isGemini38Model(m)) {
+      if (mode === 'off' || mode === 'minimal' || mode === 'low') {
+        return { thinkingLevel: 'LOW' };
+      }
+      if (mode === 'medium') return { thinkingLevel: 'MEDIUM' };
+      return { thinkingLevel: 'HIGH' };
+    }
+    // Gemini 3 Pro Preview supports LOW / HIGH only (no MINIMAL, no MEDIUM)
+    if (isGemini3ProExactModel(m)) {
+      if (mode === 'off' || mode === 'minimal' || mode === 'low') {
+        return { thinkingLevel: 'LOW' };
+      }
+      return { thinkingLevel: 'HIGH' };
+    }
+    // Gemini 3.1 Pro supports LOW / MEDIUM / HIGH; Flash / Flash-Lite support MINIMAL..HIGH
     if (mode === 'off' || mode === 'minimal') {
       return { thinkingLevel: m.includes('pro') ? 'LOW' : 'MINIMAL' };
     }
@@ -590,7 +706,16 @@ export function buildGeminiThinkingConfig(
     return { thinkingLevel: 'HIGH' };
   }
 
-  // Gemini 4+ uses thinkingLevel ONLY (never thinkingBudget, never MINIMAL)
+  // Gemini 4 Carbon / Argon support LOW / MEDIUM / HIGH only (no MINIMAL, no XHIGH)
+  if (isGemini4NoXHighModel(m)) {
+    if (mode === 'off' || mode === 'minimal' || mode === 'low') {
+      return { thinkingLevel: 'LOW' };
+    }
+    if (mode === 'medium') return { thinkingLevel: 'MEDIUM' };
+    return { thinkingLevel: 'HIGH' };
+  }
+
+  // Gemini 4 Neon / Hydrogen / other 4+ use thinkingLevel ONLY (no thinkingBudget, no MINIMAL)
   if (/^gemini-[4-9]/.test(m)) {
     if (mode === 'off' || mode === 'minimal' || mode === 'low') {
       return { thinkingLevel: 'LOW' };
@@ -618,29 +743,28 @@ export function buildOpenAIThinkingParams(
 ): Record<string, unknown> {
   const m = model.trim().toLowerCase();
 
-  if (providerId === 'deepseek') {
-    // DeepSeek V4 defaults to high thinking + 64K max_tokens when omitted.
-    // Explicitly send thinking: disabled for auto/off/minimal to stop unwanted token burn.
-    if (mode === 'auto' || mode === 'off' || mode === 'minimal') {
+  // Official DeepSeek API (and direct DeepSeek V4 / Flash on custom endpoints):
+  // Server accepts reasoning_effort: none | low | high | max (medium -> high, minimal -> low).
+  // Default 'auto' in Numa stays disabled to prevent accidental default-high quota burn.
+  if (isDeepSeekDirectModel(providerId, m)) {
+    if (mode === 'auto' || mode === 'off') {
       return { thinking: { type: 'disabled' } };
     }
-    if (mode === 'low') {
+    if (mode === 'minimal' || mode === 'low') {
       return { thinking: { type: 'enabled' }, reasoning_effort: 'low' };
     }
-    if (mode === 'medium') {
-      return { thinking: { type: 'enabled' }, reasoning_effort: 'medium' };
+    if (mode === 'medium' || mode === 'high') {
+      return { thinking: { type: 'enabled' }, reasoning_effort: 'high' };
     }
-    return { thinking: { type: 'enabled' }, reasoning_effort: 'high' };
+    return { thinking: { type: 'enabled' }, reasoning_effort: 'max' };
   }
 
   if (mode === 'auto') {
-    if (/(deepseek-flash|deepseek-v4)/i.test(m)) {
-      if (providerId === 'siliconflow') {
-        return { enable_thinking: false };
-      }
-      if (providerId === 'custom' || !providerId) {
-        return { thinking: { type: 'disabled' } };
-      }
+    if (
+      providerId === 'siliconflow' &&
+      /(deepseek-flash|deepseek-v4)/i.test(m)
+    ) {
+      return { enable_thinking: false };
     }
     return {};
   }
@@ -729,12 +853,12 @@ export function describeThinkingBehavior(
   );
 
   if (
-    (providerId === 'deepseek' || /(deepseek-flash|deepseek-v4)/i.test(model)) &&
+    isDeepSeekDirectModel(providerId, model) &&
     effectiveMode === 'auto'
   ) {
     return {
       badge: '默认 · 省流关闭',
-      hint: 'DeepSeek V4 服务端默认开启高额度思考；Numa 默认显式关闭思考并锁定精简输出上限，大幅降低 Token 消耗，可按需切为低 / 高思考。',
+      hint: 'DeepSeek V4.1 / V4 服务端默认开启 high 思考；Numa 默认显式关闭思考并锁定精简输出上限，可按需切为低 / 高 / 极致 (Max)。',
     };
   }
 
@@ -780,9 +904,27 @@ export function describeThinkingBehavior(
           hint: 'Gemma 4 仅支持关闭 (MINIMAL) 与开启 (HIGH) 两档。',
         };
       }
+      if (isGemini4NoXHighModel(m)) {
+        return {
+          badge: `level=${tc.thinkingLevel}`,
+          hint: `Gemini 4 Carbon/Argon 仅支持 LOW / MEDIUM / HIGH（输出上限 32K）。`,
+        };
+      }
+      if (isGeminiHeliumModel(m)) {
+        return {
+          badge: `level=${tc.thinkingLevel}`,
+          hint: `Gemini Helium 原生五档之一（MINIMAL–XHIGH），同步输出上限自动放宽至 64K。`,
+        };
+      }
+      if (isGemini38Model(m)) {
+        return {
+          badge: `level=${tc.thinkingLevel}`,
+          hint: `Gemini 3.8 Flash 仅支持 LOW / MEDIUM / HIGH（不支持 MINIMAL），输出上限自动匹配。`,
+        };
+      }
       return {
         badge: `level=${tc.thinkingLevel}`,
-        hint: `原生思考等级 ${tc.thinkingLevel}，平衡延迟与规划准确度。`,
+        hint: `原生思考等级 ${tc.thinkingLevel}，并自动匹配官方输出上限以防截断。`,
       };
     }
   }
@@ -807,10 +949,10 @@ export function describeThinkingBehavior(
       typeof params.reasoning_effort === 'string'
         ? ` · ${params.reasoning_effort}`
         : '';
-    if (providerId === 'deepseek') {
+    if (isDeepSeekDirectModel(providerId, model)) {
       return {
         badge: `thinking:${tType}${effort}`,
-        hint: '严格按所选 DeepSeek 思考档位发送请求并匹配充足输出额度，不再自动降级。',
+        hint: '严格按 DeepSeek 官方 none / low / high / max 档位发送，并匹配 8K / 64K / 128K 输出上限。',
       };
     }
     return {
@@ -1757,7 +1899,7 @@ export function parseGeminiModelsResponse(data: unknown): FetchedModelInfo[] {
   const rankGeminiModel = (id: string): number => {
     const lower = id.toLowerCase();
     let score = 0;
-    if (lower.startsWith('gemini-4')) score += 500;
+    if (lower.startsWith('gemini-4') || isGeminiHeliumModel(lower)) score += 500;
     else if (lower.startsWith('gemini-3')) {
       const m = lower.match(/^gemini-3\.(\d+)/);
       score += 400 + (m ? Number(m[1]) * 5 : 0);
@@ -1769,7 +1911,9 @@ export function parseGeminiModelsResponse(data: unknown): FetchedModelInfo[] {
     else score += 50;
 
     if (lower.includes('flash') && !lower.includes('lite')) score += 30;
+    else if (lower.includes('helium')) score += 30;
     else if (lower.includes('hydrogen')) score += 29;
+    else if (lower.includes('neon')) score += 28;
     else if (lower.includes('argon') || lower.includes('carbon')) score += 27;
     else if (lower.includes('pro')) score += 25;
     else if (lower.includes('lite')) score += 20;
@@ -1814,7 +1958,7 @@ export function parseGeminiModelsResponse(data: unknown): FetchedModelInfo[] {
         ? rec.description.trim()
         : undefined;
     const supportsThinking =
-      /^(gemini-(2\.5|[3-9])|gemma-4)|thinking/i.test(id);
+      /^(gemini-(2\.5|[3-9]|helium)|gemma-4)|thinking/i.test(id);
 
     parsed.push({
       id,
@@ -2716,7 +2860,12 @@ export async function testAIConnection(
             'test',
             thinkingMode,
             isGeminiThinkingOn,
-            withThinking ? thinkingConfig?.thinkingBudget : undefined
+            withThinking ? thinkingConfig?.thinkingBudget : undefined,
+            {
+              providerId,
+              model: modelId,
+              baseUrl: config.baseUrl,
+            }
           ),
         };
         if (withThinking && thinkingConfig) {
@@ -2837,7 +2986,12 @@ export async function testAIConnection(
           'test',
           thinkingMode,
           thinkingOn,
-          explicitBudget
+          explicitBudget,
+          {
+            providerId,
+            model: config.model,
+            baseUrl: config.baseUrl,
+          }
         ),
         ...params,
       };
@@ -3164,7 +3318,7 @@ export async function requestAIDiagnosis(
       const modelId = normalizeGeminiModelId(config.model);
       const endpoint = buildGeminiGenerateUrl(config.baseUrl, modelId);
       const isGemma = /^gemma-/i.test(modelId);
-      const isGemini3Plus = /^gemini-[3-9]/i.test(modelId);
+      const isGemini3Plus = /^gemini-([3-9]|helium)/i.test(modelId);
       const thinkingConfig = buildGeminiThinkingConfig(modelId, thinkingMode);
 
       const postGeminiDiagnosis = async (
@@ -3183,7 +3337,12 @@ export async function requestAIDiagnosis(
             taskKind,
             thinkingMode,
             isGeminiThinkingOn,
-            effectiveCfg?.thinkingBudget
+            effectiveCfg?.thinkingBudget,
+            {
+              providerId: aiConfig.activeProvider,
+              model: modelId,
+              baseUrl: config.baseUrl,
+            }
           ),
         };
         if (!isGemma && withJsonMime) {
@@ -3347,7 +3506,12 @@ export async function requestAIDiagnosis(
           taskKind,
           modeToUse ?? 'off',
           isThinkingOn,
-          explicitBudget
+          explicitBudget,
+          {
+            providerId: aiConfig.activeProvider,
+            model: config.model,
+            baseUrl: config.baseUrl,
+          }
         ),
         ...(isThinkingOn ? {} : { temperature: 0.4 }),
         ...(withJsonFormat ? { response_format: { type: 'json_object' } } : {}),
@@ -3581,7 +3745,7 @@ async function callAIModelText(
       const modelId = normalizeGeminiModelId(model);
       const url = buildGeminiGenerateUrl(baseUrl, modelId);
       const isGemma = /^gemma-/i.test(modelId);
-      const isGemini3Plus = /^gemini-[3-9]/i.test(modelId);
+      const isGemini3Plus = /^gemini-([3-9]|helium)/i.test(modelId);
       const effectiveModeForBudget = thinkingModeToUse ?? 'off';
       const thinkingConfig =
         thinkingModeToUse !== null
@@ -3599,7 +3763,12 @@ async function callAIModelText(
           task,
           effectiveModeForBudget,
           isGeminiThinkingOn,
-          thinkingConfig?.thinkingBudget
+          thinkingConfig?.thinkingBudget,
+          {
+            providerId,
+            model: modelId,
+            baseUrl,
+          }
         ),
       };
       if (!isGemini3Plus) {
@@ -3728,7 +3897,12 @@ async function callAIModelText(
         task,
         thinkingModeToUse ?? 'off',
         isThinkingOn,
-        explicitBudget
+        explicitBudget,
+        {
+          providerId,
+          model,
+          baseUrl,
+        }
       ),
       ...(isThinkingOn ? {} : { temperature: jsonMode ? 0.3 : 0.45 }),
       ...(allowJsonFormat && jsonMode

@@ -400,7 +400,7 @@ test('Gemini native routing, URL normalization, and OpenAI /models URL builder w
   );
 });
 
-test('buildGeminiThinkingConfig maps 2.5, 3.x, 4.x, Gemma 4, max tiers, and legacy models safely', () => {
+test('buildGeminiThinkingConfig maps 2.5, 3.x, 4.x, Helium, Gemma 4, max tiers, and legacy models safely', () => {
   assert.equal(buildGeminiThinkingConfig('gemini-2.5-flash', 'auto'), undefined);
   assert.deepEqual(buildGeminiThinkingConfig('gemini-2.5-flash', 'off'), { thinkingBudget: 0 });
   assert.deepEqual(buildGeminiThinkingConfig('gemini-2.5-flash', 'minimal'), { thinkingBudget: 512 });
@@ -410,14 +410,30 @@ test('buildGeminiThinkingConfig maps 2.5, 3.x, 4.x, Gemma 4, max tiers, and lega
 
   assert.deepEqual(buildGeminiThinkingConfig('gemini-3-flash', 'off'), { thinkingLevel: 'MINIMAL' });
   assert.deepEqual(buildGeminiThinkingConfig('gemini-3-pro', 'off'), { thinkingLevel: 'LOW' });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-3-pro-preview', 'medium'), { thinkingLevel: 'HIGH' });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-3.1-pro-preview', 'medium'), { thinkingLevel: 'MEDIUM' });
+  // Gemini 3.8 Flash rejects MINIMAL; off/minimal clamp to LOW
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-3.8-flash', 'minimal'), { thinkingLevel: 'LOW' });
   assert.deepEqual(buildGeminiThinkingConfig('gemini-3.8-flash', 'medium'), { thinkingLevel: 'MEDIUM' });
 
-  // Gemini 4 never receives thinkingBudget or MINIMAL; max maps to XHIGH
+  // Gemini Helium supports all 5 levels: MINIMAL / LOW / MEDIUM / HIGH / XHIGH
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-helium', 'minimal'), { thinkingLevel: 'MINIMAL' });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-helium', 'high'), { thinkingLevel: 'HIGH' });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-helium', 'max'), { thinkingLevel: 'XHIGH' });
+
+  // Gemini 4 Carbon / Argon stop at HIGH (never XHIGH, never MINIMAL)
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-4-carbon', 'minimal'), { thinkingLevel: 'LOW' });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-4-carbon', 'medium'), { thinkingLevel: 'MEDIUM' });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-4-carbon', 'max'), { thinkingLevel: 'HIGH' });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-4-argon', 'max'), { thinkingLevel: 'HIGH' });
+
+  // Gemini 4 Hydrogen / Neon never receive thinkingBudget or MINIMAL; max maps to XHIGH
   const g4Off = buildGeminiThinkingConfig('gemini-4-hydrogen', 'off');
   assert.deepEqual(g4Off, { thinkingLevel: 'LOW' });
   assert.equal(Object.prototype.hasOwnProperty.call(g4Off ?? {}, 'thinkingBudget'), false);
   assert.deepEqual(buildGeminiThinkingConfig('gemini-4-hydrogen', 'high'), { thinkingLevel: 'HIGH' });
   assert.deepEqual(buildGeminiThinkingConfig('gemini-4-hydrogen', 'max'), { thinkingLevel: 'XHIGH' });
+  assert.deepEqual(buildGeminiThinkingConfig('gemini-4-neon', 'max'), { thinkingLevel: 'XHIGH' });
 
   assert.deepEqual(buildGeminiThinkingConfig('gemma-4-27b-a4b-it', 'off'), { thinkingLevel: 'MINIMAL' });
   assert.deepEqual(buildGeminiThinkingConfig('gemma-4-27b-a4b-it', 'high'), { thinkingLevel: 'HIGH' });
@@ -441,9 +457,17 @@ test('buildOpenAIThinkingParams maps DeepSeek low/high/max, Qwen, GLM, Kimi, Dou
   assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-flash', 'off'), {
     thinking: { type: 'disabled' },
   });
+  assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-flash', 'minimal'), {
+    thinking: { type: 'enabled' },
+    reasoning_effort: 'low',
+  });
   assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-flash', 'low'), {
     thinking: { type: 'enabled' },
     reasoning_effort: 'low',
+  });
+  assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-flash', 'medium'), {
+    thinking: { type: 'enabled' },
+    reasoning_effort: 'high',
   });
   assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-flash', 'high'), {
     thinking: { type: 'enabled' },
@@ -451,7 +475,11 @@ test('buildOpenAIThinkingParams maps DeepSeek low/high/max, Qwen, GLM, Kimi, Dou
   });
   assert.deepEqual(buildOpenAIThinkingParams('deepseek', 'deepseek-v4-pro', 'max'), {
     thinking: { type: 'enabled' },
-    reasoning_effort: 'high',
+    reasoning_effort: 'max',
+  });
+  assert.deepEqual(buildOpenAIThinkingParams('custom', 'deepseek-v4-pro', 'max'), {
+    thinking: { type: 'enabled' },
+    reasoning_effort: 'max',
   });
 
   assert.deepEqual(buildOpenAIThinkingParams('qwen', 'qwen-plus', 'off'), {
@@ -499,7 +527,7 @@ test('getThinkingOptionsForModel and resolveEffectiveThinkingMode adapt tiers dy
   const dsOpts = getThinkingOptionsForModel('deepseek', 'deepseek-flash').map(
     (o) => o.value
   );
-  assert.deepEqual(dsOpts, ['auto', 'off', 'low', 'high']);
+  assert.deepEqual(dsOpts, ['auto', 'off', 'low', 'high', 'max']);
   assert.equal(
     resolveEffectiveThinkingMode('deepseek', 'deepseek-flash', 'medium'),
     'high'
@@ -526,8 +554,8 @@ test('getThinkingOptionsForModel and resolveEffectiveThinkingMode adapt tiers dy
     'high'
   );
   assert.equal(
-    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'high', '', 'diagnosis_single'),
-    'high'
+    resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'max', '', 'diagnosis_single'),
+    'max'
   );
   assert.equal(
     resolveTaskThinkingMode('deepseek', 'deepseek-flash', 'auto', '', 'diagnosis'),
@@ -558,11 +586,50 @@ test('getThinkingOptionsForModel and resolveEffectiveThinkingMode adapt tiers dy
   assert.equal(resolveMaxOutputTokens('diagnosis_single', 'high', true, 16384), 1600 + 16384);
   assert.equal(resolveMaxOutputTokens('diagnosis_summary', 'max', true, 24576), 2000 + 24576);
 
-  const g25FlashOpts = getThinkingOptionsForModel(
-    'gemini',
-    'gemini-2.5-flash',
-    'https://generativelanguage.googleapis.com/v1beta'
-  ).map((o) => o.value);
+  // Model-aware official synchronous output token ceilings for latest Gemini & DeepSeek
+  const gBaseUrl = 'https://generativelanguage.googleapis.com/v1beta';
+  assert.equal(
+    resolveMaxOutputTokens('diagnosis_single', 'high', true, undefined, {
+      providerId: 'gemini',
+      model: 'gemini-helium',
+      baseUrl: gBaseUrl,
+    }),
+    65536
+  );
+  assert.equal(
+    resolveMaxOutputTokens('diagnosis_summary', 'max', true, undefined, {
+      providerId: 'gemini',
+      model: 'gemini-4-neon',
+      baseUrl: gBaseUrl,
+    }),
+    65536
+  );
+  assert.equal(
+    resolveMaxOutputTokens('diagnosis_single', 'high', true, undefined, {
+      providerId: 'gemini',
+      model: 'gemini-4-carbon',
+      baseUrl: gBaseUrl,
+    }),
+    32768
+  );
+  assert.equal(
+    resolveMaxOutputTokens('diagnosis_single', 'high', true, undefined, {
+      providerId: 'deepseek',
+      model: 'deepseek-flash',
+    }),
+    65536
+  );
+  assert.equal(
+    resolveMaxOutputTokens('diagnosis_summary', 'max', true, undefined, {
+      providerId: 'deepseek',
+      model: 'deepseek-v4-pro',
+    }),
+    131072
+  );
+
+  const g25FlashOpts = getThinkingOptionsForModel('gemini', 'gemini-2.5-flash', gBaseUrl).map(
+    (o) => o.value
+  );
   assert.deepEqual(g25FlashOpts, [
     'auto',
     'off',
@@ -573,34 +640,39 @@ test('getThinkingOptionsForModel and resolveEffectiveThinkingMode adapt tiers dy
     'max',
   ]);
 
-  const g25ProOpts = getThinkingOptionsForModel(
-    'gemini',
-    'gemini-2.5-pro',
-    'https://generativelanguage.googleapis.com/v1beta'
-  ).map((o) => o.value);
+  const g25ProOpts = getThinkingOptionsForModel('gemini', 'gemini-2.5-pro', gBaseUrl).map(
+    (o) => o.value
+  );
   assert.deepEqual(g25ProOpts, ['auto', 'minimal', 'low', 'medium', 'high', 'max']);
   assert.equal(
-    resolveEffectiveThinkingMode(
-      'gemini',
-      'gemini-2.5-pro',
-      'off',
-      'https://generativelanguage.googleapis.com/v1beta'
-    ),
+    resolveEffectiveThinkingMode('gemini', 'gemini-2.5-pro', 'off', gBaseUrl),
     'minimal'
   );
 
-  const g4Opts = getThinkingOptionsForModel(
-    'gemini',
-    'gemini-4-hydrogen',
-    'https://generativelanguage.googleapis.com/v1beta'
-  ).map((o) => o.value);
-  assert.deepEqual(g4Opts, ['auto', 'low', 'medium', 'high', 'max']);
+  assert.deepEqual(
+    getThinkingOptionsForModel('gemini', 'gemini-helium', gBaseUrl).map((o) => o.value),
+    ['auto', 'minimal', 'low', 'medium', 'high', 'max']
+  );
+  assert.deepEqual(
+    getThinkingOptionsForModel('gemini', 'gemini-4-carbon', gBaseUrl).map((o) => o.value),
+    ['auto', 'low', 'medium', 'high']
+  );
+  assert.deepEqual(
+    getThinkingOptionsForModel('gemini', 'gemini-3.8-flash', gBaseUrl).map((o) => o.value),
+    ['auto', 'low', 'medium', 'high']
+  );
+  assert.deepEqual(
+    getThinkingOptionsForModel('gemini', 'gemini-3-pro-preview', gBaseUrl).map((o) => o.value),
+    ['auto', 'low', 'high']
+  );
+  assert.deepEqual(
+    getThinkingOptionsForModel('gemini', 'gemini-4-hydrogen', gBaseUrl).map((o) => o.value),
+    ['auto', 'low', 'medium', 'high', 'max']
+  );
 
-  const gemma4Opts = getThinkingOptionsForModel(
-    'gemini',
-    'gemma-4-27b-it',
-    'https://generativelanguage.googleapis.com/v1beta'
-  ).map((o) => o.value);
+  const gemma4Opts = getThinkingOptionsForModel('gemini', 'gemma-4-27b-it', gBaseUrl).map(
+    (o) => o.value
+  );
   assert.deepEqual(gemma4Opts, ['auto', 'off', 'high']);
 });
 
@@ -734,18 +806,22 @@ test('parseGeminiModelsResponse and parseOpenAIModelsResponse filter non-chat mo
       { name: 'models/imagen-3.0-generate-002', supportedGenerationMethods: ['predict'] },
       { name: 'models/gemini-2.0-flash', displayName: 'Gemini 2.0 Flash', supportedGenerationMethods: ['generateContent'] },
       { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-neon', displayName: 'Gemini 4 Neon', supportedGenerationMethods: ['generateContent'] },
       { name: 'models/gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-helium', displayName: 'Gemini Helium', supportedGenerationMethods: ['generateContent'] },
       { name: 'models/gemini-2.5-flash-native-audio-dialog', supportedGenerationMethods: ['generateContent'] },
     ],
   });
 
   assert.deepEqual(
     geminiModels.map((m) => m.id),
-    ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.0-flash']
+    ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-2.5-flash', 'gemini-2.0-flash']
   );
   assert.equal(geminiModels[0].supportsThinking, true);
   assert.equal(geminiModels[1].supportsThinking, true);
-  assert.equal(geminiModels[2].supportsThinking, false);
+  assert.equal(geminiModels[2].supportsThinking, true);
+  assert.equal(geminiModels[3].supportsThinking, true);
+  assert.equal(geminiModels[4].supportsThinking, false);
 
   const openaiModels = parseOpenAIModelsResponse({
     data: [

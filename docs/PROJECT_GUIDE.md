@@ -1,7 +1,7 @@
 # Numa AI 开发快速预览与架构指南
 
 > **用途**：供 AI 编程助手与后续开发者快速建立全局上下文，避免每次改动都重新通读 2 万行源码。  
-> **当前版本**：`v1.2.5`（基于功能提交 `90daba3` 发版，总计约 20,187 行代码/配置；[`README.md`](../README.md) 仅保留面向用户的最新状态）。
+> **当前版本**：`v1.2.6`（基于功能提交 `90daba3` 发版，总计约 20,187 行代码/配置；[`README.md`](../README.md) 仅保留面向用户的最新状态）。
 
 ## 0. AI 快速预览（30 秒上下文）
 
@@ -41,9 +41,9 @@
 
 ```text
 Numa/
-├── README.md                          # 面向用户的最新状态说明（v1.2.5，不含历史更新日志）
+├── README.md                          # 面向用户的最新状态说明（v1.2.6，不含历史更新日志）
 ├── docs/PROJECT_GUIDE.md              # 本文档：AI 开发快速预览与完整架构手册
-├── package.json                       # 版本号(1.2.5)、脚本与依赖
+├── package.json                       # 版本号(1.2.6)、脚本与依赖
 ├── vite.config.ts                     # __APP_VERSION__ 注入、Tailwind、react/lucide 预打包、DISABLE_HMR
 ├── index.html                         # PWA meta、theme-color、Google Fonts
 ├── public/                            # favicon.svg、icon-192/512、apple-touch-icon、manifest.webmanifest
@@ -320,12 +320,17 @@ interface NumaState {
 - **动态超时 `resolveThinkingTimeoutMs(thinkingMode, baseTimeoutMs, isTest)`**：
   - 正常任务：`max → ≥240s`、`high → ≥180s`、`medium/auto → ≥120s`。
   - 连通测试：`max → ≥75s`、`high → ≥60s`、`medium/auto → ≥40s`。
-- **带思考余量的输出上限 `resolveMaxOutputTokens(task, thinkingMode, isThinkingOn, explicitBudget?)`**：
+- **带思考余量的输出上限 `resolveMaxOutputTokens(task, thinkingMode, isThinkingOn, explicitBudget?, modelContext?)`**：
   - 基础正文额度：`test:64 / quick:320 / recommend:768 / lesson:1400 / chat:1024 / diagnosis_single:1600 / diagnosis_summary:2000`。
-  - 开启思考时叠加 `thinkingHeadroom`（若有显式预算用预算值，否则 `minimal:1024 / low:2048 / medium:6144 / high:18432 / max:26624 / auto:8192`），总上限封顶 `65536`。
+  - 若提供显式数字预算（Gemini 2.5 / Qwen / SiliconFlow）：`min(65536, baseAnswerTokens + explicitBudget)`。
+  - 若传入 `modelContext`（最新官方同步输出上限）：
+    - Gemini 4 Carbon / Argon：`32768`（非流式同步上限）。
+    - Gemini Helium / Gemini 4 Neon / Hydrogen / Gemini 3.x：`minimal: max(base+1024,2048)`、`low: max(base+4096,8192)`、`medium: 32768`、`auto/high/max: 65536`。
+    - DeepSeek（`deepseek-flash` / `deepseek-v4-pro`）：`low: max(base+4096,8192)`、`high/medium: 65536`、`max: 131072`（服务端支持最高 `393216`）。
+  - 其他未匹配模型：叠加 `thinkingHeadroom`（`minimal:1024 / low:2048 / medium:6144 / high:18432 / max:26624 / auto:8192`），总上限封顶 `65536`。
 - **厂商参数映射**：
-  - Gemini 原生 `buildGeminiThinkingConfig`：Gemma 4 用 `MINIMAL`/`HIGH`；Gemini 2.5 用 `thinkingBudget`（最高 `24576`）；Gemini 3 用 `thinkingLevel`（`LOW/MEDIUM/HIGH/MINIMAL`）；Gemini 4+ 仅支持 `thinkingLevel`（含 `XHIGH`，无 `MINIMAL`）。
-  - OpenAI 兼容 `buildOpenAIThinkingParams`：DeepSeek 用 `thinking.type` + `reasoning_effort`（`max` 映射为 `high`）；Qwen/SiliconFlow 用 `enable_thinking` + `thinking_budget`；Zhipu GLM-5.2+/Kimi K3 传递 `reasoning_effort`。
+  - Gemini 原生 `buildGeminiThinkingConfig`：Gemma 4 用 `MINIMAL`/`HIGH`；Gemini 2.5 用 `thinkingBudget`（最高 `24576`）；Gemini Helium 支持五档 `MINIMAL/LOW/MEDIUM/HIGH/XHIGH`；Gemini 4 Carbon/Argon 仅 `LOW/MEDIUM/HIGH`（无 `MINIMAL`/`XHIGH`）；Gemini 4 Neon/Hydrogen 等支持 `LOW/MEDIUM/HIGH/XHIGH`；Gemini 3.8 Flash 仅 `LOW/MEDIUM/HIGH`（无 `MINIMAL`）；Gemini 3 Pro Preview 仅 `LOW/HIGH`；Gemini 3.1 Pro 为 `LOW/MEDIUM/HIGH`；其余 Gemini 3 Flash/Lite 为 `MINIMAL..HIGH`。
+  - OpenAI 兼容 `buildOpenAIThinkingParams`：DeepSeek（含 `custom` 下的 `deepseek-flash`/`deepseek-v4`）对齐官方 `none / low / high / max`（`auto`/`off` → `disabled`，`minimal`/`low` → `low`，`medium`/`high` → `high`，`max` → **`max`**）；Qwen/SiliconFlow 用 `enable_thinking` + `thinking_budget`；Zhipu GLM-5.2+/Kimi K3 传递 `reasoning_effort`。
 
 ### 6.3 JSON 清洗与修复管线
 
