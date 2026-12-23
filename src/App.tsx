@@ -984,7 +984,10 @@ export default function App() {
                   estimatedLevel={state.estimatedLevel}
                   currentPlan={state.currentPlan}
                   todayProgress={todayProgress}
+                  checkinStreak={checkinSummary.currentStreak}
+                  checkedInToday={checkinSummary.today.isCheckedIn}
                   reviewQueue={reviewQueue}
+                  tagStats={tagStats}
                   hasAnyHistory={state.sessions.length > 0}
                   onToggleTheme={() =>
                     updateSettings({
@@ -998,6 +1001,10 @@ export default function App() {
                   onStartPlanDrill={handleStartPlanDrill}
                   onStartReviewDrill={handleStartReviewDrill}
                   onStartLevelDrill={handleStartLevelDrill}
+                  onStartTagDrill={(tag, count) =>
+                    handleStartWeakTagsDrill([tag], count)
+                  }
+                  onStartWeakTagsDrill={handleStartWeakTagsDrill}
                 />
               </div>
 

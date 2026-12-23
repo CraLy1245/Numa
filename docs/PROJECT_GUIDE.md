@@ -1,7 +1,7 @@
 # Numa AI 开发快速预览与架构指南
 
 > **用途**：供 AI 编程助手与后续开发者快速建立全局上下文，避免每次改动都重新通读 2 万行源码。  
-> **当前版本**：`v1.2.9`（[`README.md`](../README.md) 仅保留面向用户的最新状态）。
+> **当前版本**：`v1.2.10`（[`README.md`](../README.md) 仅保留面向用户的最新状态）。
 
 ## 0. AI 快速预览（30 秒上下文）
 
@@ -42,9 +42,9 @@
 
 ```text
 Numa/
-├── README.md                          # 面向用户的最新状态说明（v1.2.9，不含历史更新日志）
+├── README.md                          # 面向用户的最新状态说明（v1.2.10，不含历史更新日志）
 ├── docs/PROJECT_GUIDE.md              # 本文档：AI 开发快速预览与完整架构手册
-├── package.json                       # 版本号(1.2.9)、脚本与依赖
+├── package.json                       # 版本号(1.2.10)、脚本与依赖
 ├── vite.config.ts                     # __APP_VERSION__ 注入、Tailwind、react/lucide 预打包、DISABLE_HMR
 ├── index.html                         # PWA meta、color-scheme、theme-color、防闪烁主题脚本、Google Fonts
 ├── public/                            # favicon.svg、icon-192/512、apple-touch-icon、manifest.webmanifest
@@ -72,7 +72,7 @@ Numa/
         ├── SegmentedPager.tsx          # (149行) 通用分段胶囊切换器（支持方向键）
         ├── PagedViewport.tsx          # (122行) keep-alive 子分页弹性列容器（flex-col，保留滚动位置）
         ├── ListPager.tsx              # (179行) useAutoPageSize / usePagination Hook 与紧凑翻页器
-        ├── TrainView.tsx              # 训练页（三态主题快切、两子页弹性光学居中：今日专注 / L1–L6 阶梯自由练）
+        ├── TrainView.tsx              # 训练页（三态主题快切、两子页顶部对齐铺满视口：今日专注指标条/计划主卡/错题与重点题型卡 / L1–L6 阶梯网格）
         ├── BadgeEmblem.tsx            # 8 阶静态拟真金属 SVG 打卡徽章（无动态效果、多层倒角/立体币边/车削纹理）与 Portal 徽章墙抽屉
         ├── CheckinView.tsx            # 打卡页（页头静态迷你徽章与内联连续天数、静态解锁提示、今日卡、月历内嵌当日详情与 2 条分页）
         ├── DrillSession.tsx           # (926行) 全屏做题接管页（轨迹追踪、后台暂停、三页结算）
@@ -398,7 +398,7 @@ interface NumaState {
 
 | 组件 | 子分页 / 关键区域 | 核心交互与注意事项 |
 | --- | --- | --- |
-| **`TrainView`** | `focus`（今日专注）/ `levels`（阶梯自由练） | 页头右侧按钮在 `system` / `light` / `dark` 三态外观间循环切换；两子分页通过弹性空白（`flex-[0.85]` / `flex-[1.15]`）实现全屏光学居中（避免小屏顶部裁剪）；未摸底引导 20 题摸底或跳过；已摸底展示计划进度与复刷队列入口；自由练支持 `10/15/20` 题量与 L1–L6 卡片（弱项倾角加权）。 |
+| **`TrainView`** | `focus`（今日专注）/ `levels`（阶梯自由练） | 页头右侧按钮在 `system` / `light` / `dark` 三态外观间循环切换；两子页均采用顶部对齐铺满视口（`numa-vp-content`）。`focus` 已摸底展示 1×4 今日指标条（今日题数/正确率/均耗/连续打卡）+ 计划主卡 + 弹性填充的错题/重点题型卡（支持单点特训 10 题与内滚兜底），未摸底展示摸底引导主卡 + L1–L6 覆盖速览（含历史错题入口）；`levels` 展示顶部题量控制条（`10/15/20`）+ `flex-1` 2×3 阶梯卡片（弱项倾角加权、例题胶囊在 `≤720px` 矮屏隐藏、底部呈现各阶正确率/均耗进度）+ 底部强化弱项/摸底快捷条。 |
 | **`BadgeEmblem`** | 静态拟真金属 SVG 徽章 + Portal 底部抽屉 | 8 阶累计打卡天数徽章（`1/7/14/30/60/100/200/365` 天，断签不降级），`+ − × ÷ √ π ∑ ∞` 口算符号与紫铜→幻彩曜石材质进阶；**已移除全部动态效果**（无旋转/浮沉/扫光/闪星/光束），采用两阶段接地阴影、立体币边厚度、7 段高对比度斜角金属倒角、各向异性锥形反光、同心车削纹理、3D 半球铆珠、雕刻月桂/皇冠与高浮雕压铸符号；`BadgeWallSheet` 通过 `createPortal` 渲染，静态展示主徽章、进度条、4×2 徽章墙与解锁条件。 |
 | **`CheckinView`** | 单屏双卡布局（`PagedViewport`） | 页头左侧展示静态可点击迷你徽章与等级标签，副标题内联 `连续/最长/累计` 天数；升级时（`storageReady` 守卫 + 增量 `+1` 天）触发触感/音效与 Portal 静态解锁提示（`numa-pop-in`）；今日达标自动打卡/手动补签卡片（含备注输入 `maxLength=80`）；月历标题行合并图例，格高随屏高自动切换（`.numa-cal-cell`），选中日期详情与场次列表内嵌于月历卡底部（每页最多 2 条带分页）。 |
 | **`DrillSession`** | 作答态 / 结算三页（`summary`/`mistakes`/`traces`） | `visibilitychange` 后台自动暂停单题计时；草稿实时落盘；每题采集最多 30 步 `inputPath`；正确 `180ms` / 错误 `680ms` 延迟切题；桌面监听 `0-9 . Backspace Escape Enter`；结算支持跳转「前往 AI 累计分析与计划」及单题「学技巧」。 |
