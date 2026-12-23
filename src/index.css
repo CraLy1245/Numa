@@ -461,6 +461,13 @@
   height: 0;
 }
 
+.recharts-wrapper,
+.recharts-wrapper:focus,
+.recharts-surface:focus,
+.recharts-wrapper *:focus {
+  outline: none;
+}
+
 @keyframes numa-caret-blink {
   0%, 100% {
     opacity: 1;

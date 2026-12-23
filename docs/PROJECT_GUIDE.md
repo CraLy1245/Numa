@@ -1,7 +1,7 @@
 # Numa AI 开发快速预览与架构指南
 
 > **用途**：供 AI 编程助手与后续开发者快速建立全局上下文，避免每次改动都重新通读 2 万行源码。  
-> **当前版本**：`v1.2.11`（[`README.md`](../README.md) 仅保留面向用户的最新状态）。
+> **当前版本**：`v1.2.12`（[`README.md`](../README.md) 仅保留面向用户的最新状态）。
 
 ## 0. AI 快速预览（30 秒上下文）
 
@@ -42,9 +42,9 @@
 
 ```text
 Numa/
-├── README.md                          # 面向用户的最新状态说明（v1.2.11，不含历史更新日志）
+├── README.md                          # 面向用户的最新状态说明（v1.2.12，不含历史更新日志）
 ├── docs/PROJECT_GUIDE.md              # 本文档：AI 开发快速预览与完整架构手册
-├── package.json                       # 版本号(1.2.11)、脚本与依赖
+├── package.json                       # 版本号(1.2.12)、脚本与依赖
 ├── vite.config.ts                     # __APP_VERSION__ 注入、Tailwind、react/lucide 预打包、DISABLE_HMR
 ├── index.html                         # PWA meta、color-scheme、theme-color、防闪烁主题脚本、Google Fonts
 ├── public/                            # favicon.svg、icon-192/512、apple-touch-icon、manifest.webmanifest
@@ -407,7 +407,7 @@ interface NumaState {
 | **`NumericKeypad`** | Memoized 4 列定制键帽 | `pointerdown` 瞬时触发且支持多指并发；`touch-none` 杜绝滚动判别延迟；`autoJudge && !hasValue` 时确认键变为「跳过」，有值时显示「提交/确认」。 |
 | **`PlanView`** | `stage` / `diagnosis` / `coach` | 单行页头合并分段胶囊与右侧上下文按钮（`coach` 页显示 `推荐` 刷新按钮，其余显示模型设置入口）。诊断页收为双行操作条（参数芯片 `● Gemini · 思考:默认 · 累计分析(N组) ▾` + 主按钮与 `ⓘ` 说明切换）；完整参数（测连通、7 档思考深度、分析模式、覆盖重算）在 `createPortal` 底部抽屉中调整；推荐芯片单行横滑；口诀改为 `1/N ‹ ›` 单条切换；归档列表接入 `useAutoPageSize`。 |
 | **`CoachPanel`** | `guide`（离线锦囊）/ `lesson`（AI 精讲）/ `chat`（追问） | 顶部收为单行横向推荐芯片（`首要`/`重点`/`巩固`）+ `全部 ▾` 按钮（打开 `createPortal` 6 阶 23 题型底部抽屉）；推荐理由下移至内容卡标题下方；「常见避坑」支持折叠且在 `≤720px` 矮屏默认收起；锦囊/精讲/追问正文均在 `flex-1 min-h-0` 卡片内滚动，底部主按钮固定。 |
-| **`StatsView`** | `overview` / `habits` / `tags` / `review` | 单行页头合并分段胶囊与右侧定级徽章。总览采用 1×4 紧凑 KPI 条 + **上下排布的正确率面积图与单题耗时柱状图双卡**（取消切换按钮，`flex-1 min-h-[136px]`，统一 `YAxis width={32}`）；习惯页指标卡与内滚洞察/错因；题型页按 L1–L6 或薄弱筛选，题型与复盘三子页（`queue`/`mistakes`/`sessions`）全部接入校准行高后的 `useAutoPageSize` 与无滚动条内滚兜底。 |
+| **`StatsView`** | `overview` / `habits` / `tags` / `review` | 单行页头合并分段胶囊与右侧定级徽章。总览采用 1×4 紧凑 KPI 条 + **上下排布的正确率面积图与单题耗时柱状图双卡**（取消切换按钮，`flex-1 min-h-[136px]`，统一 `YAxis width={32}`，主题化钴蓝聚光游标、`activeBar` 渐变高亮、同心 `AccuracyActiveDot` 与紧凑毛玻璃 `ChartTooltip`）；习惯页指标卡与内滚洞察/错因；题型页按 L1–L6 或薄弱筛选，题型与复盘三子页（`queue`/`mistakes`/`sessions`）全部接入校准行高后的 `useAutoPageSize` 与无滚动条内滚兜底。 |
 | **`SettingsView`** | `general` / `ai` / `network` / `data` | 单行页头合并分段胶囊。常规页外观支持 `自动`（跟随系统）/ `浅色` / `纯黑` 三态分段切换，按键音效开关切换时即时试听；AI 页移除冗余标题并折叠提示为 `ⓘ`，`服务商`/`API Key`/`模型名` 改为标签与输入同行左右排布，思考深度收进「高级设置」折叠区（标题展示当前档位徽章）；在 `isVisible` 且密钥≥16 位时防抖 750ms 自动拉取模型列表（跳过豆包）；网络页内置 Karing/Clash/v2rayNG 预设与「一键网络诊断」；数据页含双步内联确认的清空记录与恢复出厂。 |
 
 ### 8.3 视觉 Token 与动效（`src/index.css`）

@@ -58,6 +58,143 @@ type ReviewSubTab = 'queue' | 'mistakes' | 'sessions';
 
 const STATS_PAGES: StatsSubTab[] = ['overview', 'habits', 'tags', 'review'];
 
+interface ChartTooltipPayloadItem {
+  value?: unknown;
+  payload?: { count?: number };
+}
+
+interface ChartTooltipProps {
+  active?: boolean;
+  label?: string | number;
+  payload?: ReadonlyArray<ChartTooltipPayloadItem>;
+  metricLabel: string;
+  unit: '%' | 's';
+  theme: 'light' | 'dark';
+}
+
+function ChartTooltip({
+  active,
+  label,
+  payload,
+  metricLabel,
+  unit,
+  theme,
+}: ChartTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null;
+
+  const entry = payload[0];
+  const rawNum = Number(entry?.value ?? 0);
+  const safeNum = Number.isFinite(rawNum) ? rawNum : 0;
+  const formattedValue =
+    unit === 's' ? `${safeNum.toFixed(2)}s` : `${Math.round(safeNum)}%`;
+  const count = entry?.payload?.count;
+  const isDark = theme === 'dark';
+
+  return (
+    <div
+      className={`rounded-xl px-2.5 py-1.5 backdrop-blur-md border pointer-events-none select-none min-w-[108px] ${
+        isDark
+          ? 'bg-[#121216]/95 border-white/[0.12] text-[#FAFAFA] shadow-[0_10px_24px_-6px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.06)]'
+          : 'bg-white/95 border-[#E4E4E7] text-[#09090B] shadow-[0_8px_20px_-6px_rgba(9,9,11,0.16),0_1px_2px_rgba(9,9,11,0.06)]'
+      }`}
+    >
+      <div className="flex items-center justify-between gap-3">
+        <span
+          className={`text-[10px] font-medium font-num tabular-nums ${
+            isDark ? 'text-[#A1A1AA]' : 'text-[#71717A]'
+          }`}
+        >
+          {label}
+        </span>
+        {typeof count === 'number' && count > 0 && (
+          <span
+            className={`text-[10px] font-num tabular-nums ${
+              isDark ? 'text-[#71717A]' : 'text-[#A1A1AA]'
+            }`}
+          >
+            {count}题
+          </span>
+        )}
+      </div>
+      <div className="mt-1.5 flex items-center justify-between gap-3">
+        <span
+          className={`inline-flex items-center gap-1.5 text-[11px] whitespace-nowrap ${
+            isDark ? 'text-[#A1A1AA]' : 'text-[#52525B]'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              isDark ? 'bg-[#60A5FA]' : 'bg-[#2563EB]'
+            }`}
+          />
+          <span>{metricLabel}</span>
+        </span>
+        <span className="text-xs font-semibold font-num tabular-nums whitespace-nowrap">
+          {formattedValue}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+interface LatencyBarCursorProps {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+function LatencyBarCursor({ x, y, width, height }: LatencyBarCursorProps) {
+  if (x == null || y == null || width == null || height == null) return null;
+  const centerX = x + width / 2;
+  const barVisualWidth = Math.min(28, Math.max(12, width * 0.65));
+  const pillWidth = Math.min(width, barVisualWidth + 14);
+  return (
+    <rect
+      x={centerX - pillWidth / 2}
+      y={y}
+      width={pillWidth}
+      height={Math.max(0, height)}
+      rx={10}
+      ry={10}
+      fill="url(#numaBarCursorGrad)"
+      stroke="none"
+    />
+  );
+}
+
+interface AccuracyActiveDotProps {
+  cx?: number;
+  cy?: number;
+  theme: 'light' | 'dark';
+}
+
+function AccuracyActiveDot({ cx, cy, theme }: AccuracyActiveDotProps) {
+  if (cx == null || cy == null) return null;
+  const isDark = theme === 'dark';
+  const accent = isDark ? '#60A5FA' : '#2563EB';
+  return (
+    <g>
+      <circle
+        cx={cx}
+        cy={cy}
+        r={9}
+        fill={accent}
+        fillOpacity={isDark ? 0.24 : 0.16}
+      />
+      <circle
+        cx={cx}
+        cy={cy}
+        r={4.5}
+        fill={accent}
+        stroke={isDark ? '#0B0B0E' : '#FFFFFF'}
+        strokeWidth={2}
+      />
+    </g>
+  );
+}
+
 export function StatsView({
   sessions,
   estimatedLevel,
@@ -161,13 +298,6 @@ export function StatsView({
 
   const gridStroke = theme === 'dark' ? '#27272A' : '#EAEAEA';
   const tickColor = theme === 'dark' ? '#A1A1AA' : '#71717A';
-  const tooltipStyle = {
-    backgroundColor: theme === 'dark' ? '#0B0B0D' : '#FFFFFF',
-    borderColor: theme === 'dark' ? '#27272A' : '#EAEAEA',
-    borderRadius: '12px',
-    fontSize: '12px',
-    color: theme === 'dark' ? '#FAFAFA' : '#09090B',
-  };
 
   const wrongReviewCount = reviewQueue.filter(
     (item) => item.reason === 'wrong' || item.reason === 'both'
@@ -326,8 +456,16 @@ export function StatsView({
                       >
                         <defs>
                           <linearGradient id="numaAccGrad" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#2563EB" stopOpacity={0.26} />
-                            <stop offset="95%" stopColor="#2563EB" stopOpacity={0} />
+                            <stop
+                              offset="5%"
+                              stopColor={theme === 'dark' ? '#60A5FA' : '#2563EB'}
+                              stopOpacity={theme === 'dark' ? 0.3 : 0.24}
+                            />
+                            <stop
+                              offset="95%"
+                              stopColor={theme === 'dark' ? '#60A5FA' : '#2563EB'}
+                              stopOpacity={0}
+                            />
                           </linearGradient>
                         </defs>
                         <CartesianGrid
@@ -350,15 +488,46 @@ export function StatsView({
                           tickLine={false}
                         />
                         <Tooltip
-                          contentStyle={tooltipStyle}
-                          formatter={(val) => [`${val ?? 0}%`, '正确率']}
+                          cursor={{
+                            stroke:
+                              theme === 'dark'
+                                ? 'rgba(96, 165, 250, 0.45)'
+                                : 'rgba(37, 99, 235, 0.35)',
+                            strokeWidth: 1.25,
+                            strokeDasharray: '3 3',
+                          }}
+                          isAnimationActive={false}
+                          offset={10}
+                          wrapperStyle={{
+                            outline: 'none',
+                            pointerEvents: 'none',
+                            zIndex: 20,
+                          }}
+                          content={(props) => (
+                            <ChartTooltip
+                              active={props.active}
+                              label={props.label}
+                              payload={props.payload}
+                              metricLabel="正确率"
+                              unit="%"
+                              theme={theme}
+                            />
+                          )}
                         />
                         <Area
                           type="monotone"
                           dataKey="accuracyPct"
-                          stroke="#2563EB"
+                          stroke={theme === 'dark' ? '#60A5FA' : '#2563EB'}
                           strokeWidth={2}
                           fill="url(#numaAccGrad)"
+                          activeDot={(dotProps) => (
+                            <AccuracyActiveDot
+                              key={`dot-${dotProps.index ?? dotProps.cx ?? 0}`}
+                              cx={dotProps.cx}
+                              cy={dotProps.cy}
+                              theme={theme}
+                            />
+                          )}
                           animationDuration={260}
                           animationEasing="ease-out"
                         />
@@ -384,6 +553,40 @@ export function StatsView({
                         data={trends}
                         margin={{ top: 6, right: 8, left: -4, bottom: 0 }}
                       >
+                        <defs>
+                          <linearGradient id="numaBarIdleGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop
+                              offset="0%"
+                              stopColor={theme === 'dark' ? '#E4E4E7' : '#27272A'}
+                            />
+                            <stop
+                              offset="100%"
+                              stopColor={theme === 'dark' ? '#A1A1AA' : '#18181B'}
+                            />
+                          </linearGradient>
+                          <linearGradient id="numaBarActiveGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop
+                              offset="0%"
+                              stopColor={theme === 'dark' ? '#93C5FD' : '#3B82F6'}
+                            />
+                            <stop
+                              offset="100%"
+                              stopColor={theme === 'dark' ? '#3B82F6' : '#2563EB'}
+                            />
+                          </linearGradient>
+                          <linearGradient id="numaBarCursorGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop
+                              offset="0%"
+                              stopColor={theme === 'dark' ? '#60A5FA' : '#2563EB'}
+                              stopOpacity={theme === 'dark' ? 0.03 : 0.02}
+                            />
+                            <stop
+                              offset="100%"
+                              stopColor={theme === 'dark' ? '#60A5FA' : '#2563EB'}
+                              stopOpacity={theme === 'dark' ? 0.14 : 0.1}
+                            />
+                          </linearGradient>
+                        </defs>
                         <CartesianGrid
                           strokeDasharray="3 3"
                           vertical={false}
@@ -403,18 +606,32 @@ export function StatsView({
                           tickLine={false}
                         />
                         <Tooltip
-                          cursor={{
-                            fill:
-                              theme === 'dark'
-                                ? 'rgba(255,255,255,0.06)'
-                                : 'rgba(9,9,11,0.04)',
+                          cursor={<LatencyBarCursor />}
+                          isAnimationActive={false}
+                          offset={10}
+                          wrapperStyle={{
+                            outline: 'none',
+                            pointerEvents: 'none',
+                            zIndex: 20,
                           }}
-                          contentStyle={tooltipStyle}
-                          formatter={(val) => [`${val ?? 0}s`, '单题均耗']}
+                          content={(props) => (
+                            <ChartTooltip
+                              active={props.active}
+                              label={props.label}
+                              payload={props.payload}
+                              metricLabel="单题均耗"
+                              unit="s"
+                              theme={theme}
+                            />
+                          )}
                         />
                         <Bar
                           dataKey="avgSec"
-                          fill={theme === 'dark' ? '#E4E4E7' : '#18181B'}
+                          fill="url(#numaBarIdleGrad)"
+                          activeBar={{
+                            fill: 'url(#numaBarActiveGrad)',
+                            stroke: 'none',
+                          }}
                           radius={[6, 6, 0, 0]}
                           maxBarSize={28}
                           animationDuration={260}
