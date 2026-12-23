@@ -26,7 +26,7 @@ import {
   formatInputPathTrace,
 } from '../engine/analytics';
 import { TAG_CATALOG } from '../engine/tagCatalog';
-import { playFeedbackTone } from '../engine/sound';
+import { playFeedbackTone, setAudioKeepAlive } from '../engine/sound';
 import { triggerHaptic } from '../engine/haptics';
 import { ListPager, usePagination } from './ListPager';
 import { NumericKeypad } from './NumericKeypad';
@@ -74,7 +74,6 @@ export function DrillSession({
   const [index, setIndex] = useState(() => config.initialIndex ?? 0);
   const [input, setInput] = useState('');
   const [feedback, setFeedback] = useState<FeedbackState>('idle');
-  const [elapsedMs, setElapsedMs] = useState(0);
   const [records, setRecords] = useState<AttemptRecord[]>(
     () => config.initialRecords ?? []
   );
@@ -89,11 +88,33 @@ export function DrillSession({
   const hiddenAtRef = useRef<number | null>(null);
   const lockedRef = useRef(false);
   const timerRef = useRef<number | null>(null);
+  const timerDisplayRef = useRef<HTMLDivElement | null>(null);
   const inputStepsRef = useRef<InputStep[]>([]);
   const firstKeyMsRef = useRef<number | null>(null);
 
   const currentQuestion = config.questions[index];
   const total = config.questions.length;
+
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const recordsRef = useRef(records);
+  recordsRef.current = records;
+  const indexRef = useRef(index);
+  indexRef.current = index;
+  const currentQuestionRef = useRef(currentQuestion);
+  currentQuestionRef.current = currentQuestion;
+  const totalRef = useRef(total);
+  totalRef.current = total;
+  const autoJudgeRef = useRef(autoJudge);
+  autoJudgeRef.current = autoJudge;
+  const soundFeedbackRef = useRef(soundFeedback);
+  soundFeedbackRef.current = soundFeedback;
+  const configRef = useRef(config);
+  configRef.current = config;
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
 
   const summaryMistakes = useMemo(
     () =>
@@ -113,12 +134,22 @@ export function DrillSession({
     finishedSession?.id ?? 'none'
   );
 
+  // Keep mobile Audio HAL warm during active drills when sound feedback is enabled
+  useEffect(() => {
+    setAudioKeepAlive(!finishedSession && soundFeedback);
+    return () => {
+      setAudioKeepAlive(false);
+    };
+  }, [finishedSession, soundFeedback]);
+
   // Reset or restore state when config changes (e.g. restart or draft hydration)
   useEffect(() => {
     setIndex(config.initialIndex ?? 0);
     setInput('');
     setFeedback('idle');
-    setElapsedMs(0);
+    if (timerDisplayRef.current) {
+      timerDisplayRef.current.textContent = '0.0s';
+    }
     setRecords(config.initialRecords ?? []);
     setFinishedSession(null);
     setSummaryTab('summary');
@@ -152,7 +183,7 @@ export function DrillSession({
     });
   }, [config, finishedSession, index, onDraftChange, records]);
 
-  // Live per-question timer with visibilitychange pause
+  // Live per-question timer updated directly via DOM ref (zero React re-renders per tick)
   useEffect(() => {
     if (finishedSession) return;
     questionStartRef.current = performance.now();
@@ -162,7 +193,11 @@ export function DrillSession({
         : null;
     inputStepsRef.current = [];
     firstKeyMsRef.current = null;
-    setElapsedMs(0);
+
+    let lastRendered = '0.0s';
+    if (timerDisplayRef.current) {
+      timerDisplayRef.current.textContent = lastRendered;
+    }
 
     const onVisibilityChange = () => {
       if (document.hidden) {
@@ -180,9 +215,12 @@ export function DrillSession({
 
     const interval = window.setInterval(() => {
       if (!lockedRef.current && (typeof document === 'undefined' || !document.hidden)) {
-        setElapsedMs(
-          Math.max(0, Math.round(performance.now() - questionStartRef.current))
-        );
+        const ms = Math.max(0, Math.round(performance.now() - questionStartRef.current));
+        const formatted = `${(ms / 1000).toFixed(1)}s`;
+        if (formatted !== lastRendered && timerDisplayRef.current) {
+          lastRendered = formatted;
+          timerDisplayRef.current.textContent = formatted;
+        }
       }
     }, 50);
 
@@ -192,7 +230,7 @@ export function DrillSession({
       }
       window.clearInterval(interval);
     };
-  }, [index, finishedSession]);
+  }, [config, index, finishedSession]);
 
   // Clear transition timeout on unmount
   useEffect(() => {
@@ -224,7 +262,8 @@ export function DrillSession({
       isCorrect: boolean,
       submitMode: 'auto' | 'manual'
     ) => {
-      if (lockedRef.current || !currentQuestion) return;
+      const activeQuestion = currentQuestionRef.current;
+      if (lockedRef.current || !activeQuestion) return;
       lockedRef.current = true;
 
       const effectiveNow = hiddenAtRef.current ?? performance.now();
@@ -248,18 +287,19 @@ export function DrillSession({
         ? Math.max(0, lastStep.t - firstKeyMs)
         : 0;
 
+      const currentIdx = indexRef.current;
       const attempt: AttemptRecord = {
-        id: `att_${Date.now().toString(36)}_${index}`,
+        id: `att_${Date.now().toString(36)}_${currentIdx}`,
         sessionId: sessionIdRef.current,
         timestamp: Date.now(),
-        expression: currentQuestion.expression,
+        expression: activeQuestion.expression,
         userInput: submittedInput,
-        correctAnswer: currentQuestion.answer,
+        correctAnswer: activeQuestion.answer,
         isCorrect,
         durationMs,
-        level: currentQuestion.level,
-        primaryTag: currentQuestion.primaryTag,
-        tags: currentQuestion.tags,
+        level: activeQuestion.level,
+        primaryTag: activeQuestion.primaryTag,
+        tags: activeQuestion.tags,
         inputPath: stepsSnapshot,
         firstKeyMs,
         typingDurationMs,
@@ -272,40 +312,43 @@ export function DrillSession({
           : {
               errorPattern: classifyErrorPattern(
                 submittedInput,
-                currentQuestion.answer
+                activeQuestion.answer
               ),
             }),
       };
 
-      const nextRecords = [...records, attempt];
+      const nextRecords = [...recordsRef.current, attempt];
+      recordsRef.current = nextRecords;
       setRecords(nextRecords);
       setFeedback(isCorrect ? 'correct' : 'wrong');
-      playFeedbackTone(isCorrect ? 'correct' : 'wrong', soundFeedback);
+      playFeedbackTone(isCorrect ? 'correct' : 'wrong', soundFeedbackRef.current);
       triggerHaptic(isCorrect ? 'success' : 'error');
 
-      const delay = isCorrect ? 180 : 680;
+      const delay = isCorrect ? 150 : 680;
       timerRef.current = window.setTimeout(() => {
-        if (index + 1 >= total) {
+        const totalQuestions = totalRef.current;
+        if (currentIdx + 1 >= totalQuestions) {
           const correctCount = nextRecords.filter((r) => r.isCorrect).length;
           const sumMs = nextRecords.reduce((s, r) => s + r.durationMs, 0);
           const completed: SessionRecord = {
             id: sessionIdRef.current,
-            mode: config.mode,
-            stageName: config.stageName,
+            mode: configRef.current.mode,
+            stageName: configRef.current.stageName,
             startedAt: sessionStartRef.current,
             finishedAt: Date.now(),
-            totalQuestions: total,
+            totalQuestions,
             correctCount,
-            accuracy: total > 0 ? correctCount / total : 0,
-            avgMs: total > 0 ? Math.round(sumMs / total) : 0,
+            accuracy: totalQuestions > 0 ? correctCount / totalQuestions : 0,
+            avgMs: totalQuestions > 0 ? Math.round(sumMs / totalQuestions) : 0,
             records: nextRecords,
           };
-          onDraftChange?.(null);
+          onDraftChangeRef.current?.(null);
           setFinishedSession(completed);
-          onComplete(completed);
+          onCompleteRef.current(completed);
         } else {
           inputStepsRef.current = [];
           firstKeyMsRef.current = null;
+          inputRef.current = '';
           setIndex((prev) => prev + 1);
           setInput('');
           setFeedback('idle');
@@ -313,74 +356,84 @@ export function DrillSession({
         }
       }, delay);
     },
-    [
-      config.mode,
-      config.stageName,
-      currentQuestion,
-      index,
-      onComplete,
-      onDraftChange,
-      recordStep,
-      records,
-      soundFeedback,
-      total,
-    ]
+    [recordStep]
   );
 
   const handleDigit = useCallback(
     (digit: string) => {
-      if (lockedRef.current || !currentQuestion) return;
-      if (input.length >= 10) return;
+      const activeQuestion = currentQuestionRef.current;
+      if (lockedRef.current || !activeQuestion) return;
+      const currentInput = inputRef.current;
+      if (currentInput.length >= 10) return;
 
-      const next = input === '0' ? digit : `${input}${digit}`;
+      const next = currentInput === '0' ? digit : `${currentInput}${digit}`;
+      inputRef.current = next;
       recordStep('digit', digit, next);
       setInput(next);
-      playFeedbackTone('tap', soundFeedback);
-      triggerHaptic('light');
 
-      if (autoJudge && isAnswerExactMatch(next, currentQuestion.answer, 'auto')) {
+      const willAutoCommit =
+        autoJudgeRef.current &&
+        isAnswerExactMatch(next, activeQuestion.answer, 'auto');
+      playFeedbackTone('tap', soundFeedbackRef.current);
+
+      if (willAutoCommit) {
         commitAttempt(next, true, 'auto');
+      } else {
+        triggerHaptic('light');
       }
     },
-    [autoJudge, commitAttempt, currentQuestion, input, recordStep, soundFeedback]
+    [commitAttempt, recordStep]
   );
 
   const handleDecimal = useCallback(() => {
-    if (lockedRef.current || !currentQuestion) return;
-    if (input.includes('.')) return;
-    if (input.length >= 9) return;
-    const next = input === '' ? '0.' : `${input}.`;
+    const activeQuestion = currentQuestionRef.current;
+    if (lockedRef.current || !activeQuestion) return;
+    const currentInput = inputRef.current;
+    if (currentInput.includes('.')) return;
+    if (currentInput.length >= 9) return;
+    const next = currentInput === '' ? '0.' : `${currentInput}.`;
+    inputRef.current = next;
     recordStep('decimal', '.', next);
     setInput(next);
-    playFeedbackTone('tap', soundFeedback);
+    playFeedbackTone('tap', soundFeedbackRef.current);
     triggerHaptic('light');
-  }, [currentQuestion, input, recordStep, soundFeedback]);
+  }, [recordStep]);
 
   const handleBackspace = useCallback(() => {
     if (lockedRef.current) return;
-    if (!input) return;
-    const next = input.slice(0, -1);
+    const currentInput = inputRef.current;
+    if (!currentInput) return;
+    const next = currentInput.slice(0, -1);
+    inputRef.current = next;
     recordStep('backspace', '⌫', next);
     setInput(next);
-    playFeedbackTone('tap', soundFeedback);
+    playFeedbackTone('util', soundFeedbackRef.current);
     triggerHaptic('light');
-  }, [input, recordStep, soundFeedback]);
+  }, [recordStep]);
 
   const handleClear = useCallback(() => {
     if (lockedRef.current) return;
-    if (input.length > 0) {
+    const currentInput = inputRef.current;
+    if (currentInput.length > 0) {
       recordStep('clear', 'C', '');
     }
+    inputRef.current = '';
     setInput('');
-    playFeedbackTone('tap', soundFeedback);
+    playFeedbackTone('util', soundFeedbackRef.current);
     triggerHaptic('light');
-  }, [input.length, recordStep, soundFeedback]);
+  }, [recordStep]);
 
   const handleConfirm = useCallback(() => {
-    if (lockedRef.current || !currentQuestion) return;
-    const isCorrect = isAnswerExactMatch(input, currentQuestion.answer, 'manual');
-    commitAttempt(input, isCorrect, 'manual');
-  }, [commitAttempt, currentQuestion, input]);
+    const activeQuestion = currentQuestionRef.current;
+    if (lockedRef.current || !activeQuestion) return;
+    const currentInput = inputRef.current;
+    const isCorrect = isAnswerExactMatch(
+      currentInput,
+      activeQuestion.answer,
+      'manual'
+    );
+    commitAttempt(currentInput, isCorrect, 'manual');
+  }, [commitAttempt]);
 
   // Support physical desktop keyboard seamlessly while mobile stays 100% custom keypad
   useEffect(() => {
@@ -815,10 +868,11 @@ export function DrillSession({
           </div>
 
           <div
+            ref={timerDisplayRef}
             className="min-w-[56px] text-right text-sm font-medium font-num tabular-nums text-[#52525B] dark:text-[#A1A1AA]"
             aria-label="单题计时"
           >
-            {(elapsedMs / 1000).toFixed(1)}s
+            0.0s
           </div>
         </div>
 

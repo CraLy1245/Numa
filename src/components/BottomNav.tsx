@@ -1,5 +1,7 @@
+import { useRef, type PointerEvent } from 'react';
 import { BarChart3, CalendarCheck, Compass, Settings, Zap } from 'lucide-react';
 import type { TabId } from '../types/numa';
+import { triggerImmediateControlFeedback } from '../engine/touchFeedback';
 
 interface BottomNavProps {
   activeTab: TabId;
@@ -26,15 +28,33 @@ export function BottomNav({
   checkedInToday = false,
   statsReviewCount = 0,
 }: BottomNavProps) {
+  const lastPointerAtRef = useRef<Record<string, number>>({});
   const activeIndex = Math.max(
     0,
     TABS.findIndex((t) => t.id === activeTab)
   );
 
+  const handlePointerDown = (e: PointerEvent<HTMLButtonElement>, tabId: TabId) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    lastPointerAtRef.current[tabId] = performance.now();
+    if (tabId !== activeTab) {
+      triggerImmediateControlFeedback('ui');
+      onChange(tabId);
+    }
+  };
+
+  const handleClick = (tabId: TabId) => {
+    if (performance.now() - (lastPointerAtRef.current[tabId] ?? 0) < 500) return;
+    if (tabId !== activeTab) {
+      triggerImmediateControlFeedback('ui');
+      onChange(tabId);
+    }
+  };
+
   return (
     <nav
       aria-label="主导航"
-      className="shrink-0 relative z-30 w-full numa-nav-dock pb-safe"
+      className="shrink-0 relative z-30 w-full numa-nav-dock pb-safe touch-none"
     >
       <div
         className="relative grid grid-cols-5 mx-1.5"
@@ -47,11 +67,11 @@ export function BottomNav({
           style={{
             width: '20%',
             transform: `translate3d(${activeIndex * 100}%, 0, 0)`,
-            transition: 'transform 340ms var(--ease-dock-spring)',
+            transition: 'transform 220ms var(--ease-dock-spring)',
           }}
         >
           <span className="numa-nav-beam absolute top-0" />
-          <div className="w-[82%] h-[calc(100%-10px)] rounded-xl bg-[#09090B]/[0.055] dark:bg-white/[0.085] border border-black/[0.04] dark:border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-transform duration-200" />
+          <div className="w-[82%] h-[calc(100%-10px)] rounded-xl bg-[#09090B]/[0.055] dark:bg-white/[0.085] border border-black/[0.04] dark:border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-transform duration-150" />
         </div>
 
         {TABS.map((tab) => {
@@ -61,12 +81,14 @@ export function BottomNav({
             <button
               key={tab.id}
               type="button"
-              onClick={() => onChange(tab.id)}
+              data-numa-feedback="custom"
+              onPointerDown={(e) => handlePointerDown(e, tab.id)}
+              onClick={() => handleClick(tab.id)}
               aria-current={isActive ? 'page' : undefined}
               className="relative z-10 flex flex-col items-center justify-center min-h-[48px] group focus-visible:outline-none"
             >
               <span
-                className={`flex flex-col items-center justify-center gap-1 transition-[color,transform] duration-200 ease-out group-active:scale-[0.92] ${
+                className={`flex flex-col items-center justify-center gap-1 transition-[color,transform] duration-150 ease-out group-data-[pressed=true]:scale-[0.90] group-data-[pressed=true]:duration-0 group-active:scale-[0.90] ${
                   isActive
                     ? 'text-[#09090B] dark:text-[#FAFAFA]'
                     : 'text-[#8E8E98] dark:text-[#71717A] group-hover:text-[#3F3F46] dark:group-hover:text-[#A1A1AA]'
@@ -74,7 +96,7 @@ export function BottomNav({
               >
                 <span className="relative inline-flex items-center justify-center">
                   <Icon
-                    className={`w-[18px] h-[18px] transition-[color,transform] duration-250 [transition-timing-function:var(--ease-dock)] ${
+                    className={`w-[18px] h-[18px] transition-[color,transform] duration-180 [transition-timing-function:var(--ease-dock)] ${
                       isActive
                         ? 'text-[#2563EB] dark:text-[#60A5FA] -translate-y-[1.5px] scale-[1.08]'
                         : 'translate-y-0 scale-100'

@@ -1,4 +1,8 @@
-export type HapticType = 'light' | 'success' | 'error';
+export type HapticType = 'selection' | 'light' | 'medium' | 'success' | 'error';
+
+interface NumaHapticsPlugin {
+  trigger?: (options: { type: HapticType }) => Promise<void> | void;
+}
 
 interface CapacitorHapticsPlugin {
   impact?: (options: { style: 'LIGHT' | 'MEDIUM' | 'HEAVY' }) => Promise<void> | void;
@@ -8,6 +12,7 @@ interface CapacitorHapticsPlugin {
 interface WindowWithCapacitor extends Window {
   Capacitor?: {
     Plugins?: {
+      NumaHaptics?: NumaHapticsPlugin;
       Haptics?: CapacitorHapticsPlugin;
     };
   };
@@ -15,36 +20,67 @@ interface WindowWithCapacitor extends Window {
 
 /**
  * Lightweight native-compatible haptics bridge.
- * Prefers Capacitor Haptics plugin when running inside an Android/iOS APK,
- * and falls back gracefully to navigator.vibrate on mobile browsers.
+ * Prefers NumaHaptics (native View.performHapticFeedback for <2ms linear-motor response),
+ * then Capacitor Haptics plugin, and falls back gracefully to navigator.vibrate.
  */
 export function triggerHaptic(type: HapticType): void {
   if (typeof window === 'undefined') return;
 
   try {
-    const capHaptics = (window as WindowWithCapacitor).Capacitor?.Plugins?.Haptics;
+    const plugins = (window as WindowWithCapacitor).Capacitor?.Plugins;
+
+    const numaHaptics = plugins?.NumaHaptics;
+    if (numaHaptics?.trigger) {
+      const result = numaHaptics.trigger({ type });
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        (result as Promise<void>).catch(() => {});
+      }
+      return;
+    }
+
+    const capHaptics = plugins?.Haptics;
     if (capHaptics) {
-      if (type === 'light' && capHaptics.impact) {
-        void capHaptics.impact({ style: 'LIGHT' });
+      if ((type === 'selection' || type === 'light') && capHaptics.impact) {
+        const result = capHaptics.impact({ style: 'LIGHT' });
+        if (result && typeof (result as Promise<void>).catch === 'function') {
+          (result as Promise<void>).catch(() => {});
+        }
+        return;
+      }
+      if (type === 'medium' && capHaptics.impact) {
+        const result = capHaptics.impact({ style: 'MEDIUM' });
+        if (result && typeof (result as Promise<void>).catch === 'function') {
+          (result as Promise<void>).catch(() => {});
+        }
         return;
       }
       if (type === 'success' && capHaptics.notification) {
-        void capHaptics.notification({ type: 'SUCCESS' });
+        const result = capHaptics.notification({ type: 'SUCCESS' });
+        if (result && typeof (result as Promise<void>).catch === 'function') {
+          (result as Promise<void>).catch(() => {});
+        }
         return;
       }
       if (type === 'error' && capHaptics.notification) {
-        void capHaptics.notification({ type: 'ERROR' });
+        const result = capHaptics.notification({ type: 'ERROR' });
+        if (result && typeof (result as Promise<void>).catch === 'function') {
+          (result as Promise<void>).catch(() => {});
+        }
         return;
       }
     }
 
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      if (type === 'light') {
-        navigator.vibrate(8);
+      if (type === 'selection') {
+        navigator.vibrate(6);
+      } else if (type === 'light') {
+        navigator.vibrate(10);
+      } else if (type === 'medium') {
+        navigator.vibrate(16);
       } else if (type === 'success') {
-        navigator.vibrate([10, 32, 16]);
+        navigator.vibrate([12, 28, 18]);
       } else {
-        navigator.vibrate([26, 36, 26]);
+        navigator.vibrate([28, 34, 28]);
       }
     }
   } catch {

@@ -1,6 +1,6 @@
 # Numa
 
-**当前版本：`v1.2.10`**
+**当前版本：`v1.2.11`**
 
 极简个人口算速成训练应用（Web / PWA + Android APK），采用本地毫秒级高精度出题引擎与多模型 AI 薄弱点诊断规划。
 
@@ -10,18 +10,21 @@
 
 前往 GitHub Releases 获取最新正式版安装包：
 
-- **最新版下载**：[Releases · Latest](https://github.com/CraLy1245/Numa/releases/latest)（下载 `Numa-v1.2.10.apk` 直接安装）
+- **最新版下载**：[Releases · Latest](https://github.com/CraLy1245/Numa/releases/latest)（下载 `Numa-v1.2.11.apk` 直接安装）
 
 > - 正式版采用固定签名证书打包，支持在 OPPO 等 Android 设备上**直接覆盖升级**并保留本地数据。
 > - **Android 代理与 Karing VPN 说明**：内置纯 TCP 原生网络插件 `NumaHttp`，规避 WebView QUIC 漏流，并自动探测 Karing（`3066` / `3067`）、Clash（`7890`）、v2rayNG（`10809` / `10808`）、NekoBox（`2080`）等本机代理端口。若遇到 Google 地区限制（如香港节点），请切换至美国、日本或新加坡节点，并可在「设置 → 网络 → 一键网络诊断」中逐步排查。
 
 ---
 
-## 核心功能（`v1.2.10`）
+## 核心功能（`v1.2.11`）
 
 - **5 栏单屏分页架构与极简三态外观**
   - 主界面分为 `训练` / `打卡` / `计划` / `统计` / `设置` 五大常驻预挂载标签页，支持方向性交错滑移与分段胶囊子分页；训练页采用顶部对齐铺满视口布局（今日指标条 + 计划主卡 + 错题/重点题型卡，以及自适应铺满视口的 L1–L6 阶梯网格），`计划` / `统计` / `设置` 将页头与分段器合为单行，并在 `≤720px` 矮屏自动收紧间距与导航高度。
-  - 基于 `ResizeObserver` 的自适应分页（`useAutoPageSize`）、弹性双图与 `createPortal` 底部抽屉，确保 `360×640` / `390×780` / `412×915` 主路径均**一屏可见不下滑**；外观默认支持**跟随系统自动切换**（`prefers-color-scheme` + 切回前台重同步 + 启动前防闪烁脚本），也可手动锁定浅色或 OLED 纯黑（`#000000`）模式。
+  - 基于 `ResizeObserver` 的自适应分页（`useAutoPageSize`）、弹性双图与 `createPortal` 底部抽屉，确保 `360×640` / `390×780` / `412×915` 主路径均**一屏可见不下滑**；全局隐藏横纵滚动条以保持极简无噪界面；外观默认支持**跟随系统自动切换**（`prefers-color-scheme` + 切回前台重同步 + 启动前防闪烁脚本），也可手动锁定浅色或 OLED 纯黑（`#000000`）模式。
+- **零延迟点击感、原生触感与增强音效**
+  - 定制键盘、底部导航、分段切换器与分页器均在 `pointerdown` 瞬时触发并支持双拇指多点并发输入；全局按压控制器（`touchFeedback.ts`）绕过 Android WebView `:active` 延迟，实现 `0ms` 按下与清脆回弹；作答计时器采用 DOM Ref 直写（零 20Hz React 重渲染）。
+  - Android 端内置原生 `NumaHaptics` 插件（`View.performHapticFeedback`）并禁用 WebView 原生滚动条与回弹；音效引擎升级为 `AudioContext({ latencyHint: 'interactive' })` 预渲染 `AudioBuffer` + 软限幅压缩总线与做题静默保活，提供更具辨识度的机械按键音（`tap`/`util`）、界面微触音（`ui`）、清脆 `C6 → E6` 答对和弦与手机扬声器友好的答错双顿音。
 - **本地高精度自适应出题引擎**
   - 覆盖 **L1–L6** 六阶难度、**23 个**细分口算题型，内置 20 题摸底测试与阶梯自由练；采用 **Hamilton 最大余数分层配额**、**同型反扎堆交错**、**6 题滑动窗交换律去重**与历史弱项倾角加权。
   - 基于 `decimal.js` 精确生成与校验答案（除法全逆向整除），支持自动判定与手动确认双模式；退回后台自动暂停单题计时并实时保存草稿。
@@ -53,7 +56,7 @@ npm run dev
 # TypeScript 类型检查
 npm run lint
 
-# 运行单元测试（33 个用例）
+# 运行单元测试（34 个用例）
 npx tsx --test src/engine/numa.test.ts
 
 # 构建生产版本

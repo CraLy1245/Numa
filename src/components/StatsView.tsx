@@ -129,14 +129,14 @@ export function StatsView({
   const mistakesRef = useRef<HTMLDivElement | null>(null);
   const sessionsRef = useRef<HTMLDivElement | null>(null);
 
-  const tagsPageSize = useAutoPageSize(tagsListRef, 56, {
-    reservedHeight: 34,
+  const tagsPageSize = useAutoPageSize(tagsListRef, 64, {
+    reservedHeight: 36,
     min: 2,
     max: 9,
     fallback: 5,
   });
-  const reviewPageSize = useAutoPageSize(reviewQueueRef, 50, {
-    reservedHeight: 34,
+  const reviewPageSize = useAutoPageSize(reviewQueueRef, 58, {
+    reservedHeight: 36,
     min: 2,
     max: 9,
     fallback: 4,
@@ -147,8 +147,8 @@ export function StatsView({
     max: 7,
     fallback: 3,
   });
-  const sessionsPageSize = useAutoPageSize(sessionsRef, 52, {
-    reservedHeight: 34,
+  const sessionsPageSize = useAutoPageSize(sessionsRef, 56, {
+    reservedHeight: 36,
     min: 2,
     max: 9,
     fallback: 4,

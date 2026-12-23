@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { triggerImmediateControlFeedback } from '../engine/touchFeedback';
 
 export interface AutoPageSizeOptions {
   reservedHeight?: number;
@@ -118,11 +119,42 @@ export function ListPager({
   compact = false,
   className = '',
 }: ListPagerProps) {
+  const lastPointerAtRef = useRef<Record<string, number>>({});
+
   if (totalPages <= 1) return null;
+
+  const handlePointerDown = (
+    e: PointerEvent<HTMLButtonElement>,
+    key: string,
+    targetPage: number,
+    disabled: boolean
+  ) => {
+    if (disabled) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    lastPointerAtRef.current[key] = performance.now();
+    if (targetPage !== page) {
+      triggerImmediateControlFeedback('ui');
+      onChange(targetPage);
+    }
+  };
+
+  const handleClick = (key: string, targetPage: number, disabled: boolean) => {
+    if (disabled) return;
+    if (performance.now() - (lastPointerAtRef.current[key] ?? 0) < 500) return;
+    if (targetPage !== page) {
+      triggerImmediateControlFeedback('ui');
+      onChange(targetPage);
+    }
+  };
+
+  const prevDisabled = page <= 0;
+  const nextDisabled = page >= totalPages - 1;
+  const prevTarget = Math.max(0, page - 1);
+  const nextTarget = Math.min(totalPages - 1, page + 1);
 
   return (
     <div
-      className={`shrink-0 flex items-center justify-between gap-2 ${
+      className={`shrink-0 flex items-center justify-between gap-2 touch-none ${
         compact ? 'pt-1.5' : 'pt-2'
       } ${className}`}
       role="navigation"
@@ -130,8 +162,10 @@ export function ListPager({
     >
       <button
         type="button"
-        disabled={page <= 0}
-        onClick={() => onChange(Math.max(0, page - 1))}
+        disabled={prevDisabled}
+        data-numa-feedback="custom"
+        onPointerDown={(e) => handlePointerDown(e, 'prev', prevTarget, prevDisabled)}
+        onClick={() => handleClick('prev', prevTarget, prevDisabled)}
         className={`inline-flex items-center gap-0.5 rounded-lg border border-[#E4E4E7] dark:border-white/[0.08] bg-white/80 dark:bg-[#141418] text-[11px] font-medium text-[#3F3F46] dark:text-[#D4D4D8] disabled:opacity-35 numa-press ${
           compact ? 'px-2 h-6' : 'px-2.5 h-7'
         }`}
@@ -148,8 +182,10 @@ export function ListPager({
                 key={idx}
                 type="button"
                 tabIndex={-1}
-                onClick={() => onChange(idx)}
-                className={`h-1.5 rounded-full transition-all duration-200 ${
+                data-numa-feedback="custom"
+                onPointerDown={(e) => handlePointerDown(e, `dot-${idx}`, idx, false)}
+                onClick={() => handleClick(`dot-${idx}`, idx, false)}
+                className={`h-1.5 rounded-full transition-all duration-150 ${
                   idx === page
                     ? 'w-4 bg-[#2563EB] dark:bg-[#60A5FA]'
                     : 'w-1.5 bg-[#D4D4D8] dark:bg-[#3F3F46]'
@@ -165,8 +201,10 @@ export function ListPager({
 
       <button
         type="button"
-        disabled={page >= totalPages - 1}
-        onClick={() => onChange(Math.min(totalPages - 1, page + 1))}
+        disabled={nextDisabled}
+        data-numa-feedback="custom"
+        onPointerDown={(e) => handlePointerDown(e, 'next', nextTarget, nextDisabled)}
+        onClick={() => handleClick('next', nextTarget, nextDisabled)}
         className={`inline-flex items-center gap-0.5 rounded-lg border border-[#E4E4E7] dark:border-white/[0.08] bg-white/80 dark:bg-[#141418] text-[11px] font-medium text-[#3F3F46] dark:text-[#D4D4D8] disabled:opacity-35 numa-press ${
           compact ? 'px-2 h-6' : 'px-2.5 h-7'
         }`}

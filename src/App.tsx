@@ -60,6 +60,10 @@ import {
   type ConnectionTestResult,
 } from './engine/aiService';
 import { getLevelInfo, TAG_CATALOG } from './engine/tagCatalog';
+import {
+  installGlobalTouchFeedback,
+  setGlobalSoundFeedback,
+} from './engine/touchFeedback';
 import { BottomNav } from './components/BottomNav';
 import { CheckinView } from './components/CheckinView';
 import { DrillSession, type ActiveDrillConfig } from './components/DrillSession';
@@ -252,6 +256,13 @@ export default function App() {
   useEffect(() => {
     setActiveNetworkProxy(state.settings.networkProxy);
   }, [state.settings.networkProxy]);
+
+  // Sync global sound feedback flag & install zero-latency pointer press controller
+  useEffect(() => {
+    setGlobalSoundFeedback(state.settings.soundFeedback);
+  }, [state.settings.soundFeedback]);
+
+  useEffect(() => installGlobalTouchFeedback(), []);
 
   // Persist to localStorage & IndexedDB once cold-start recovery check finishes
   useEffect(() => {

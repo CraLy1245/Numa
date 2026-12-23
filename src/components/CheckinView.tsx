@@ -378,6 +378,7 @@ export function CheckinView({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
+                    data-numa-feedback="custom"
                     onClick={handleStampToday}
                     className="numa-btn-primary numa-btn-h-sm rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-xs font-medium flex items-center justify-center gap-1.5"
                   >
@@ -405,6 +406,7 @@ export function CheckinView({
                   </button>
                   <button
                     type="button"
+                    data-numa-feedback="custom"
                     onClick={handleStampToday}
                     className="px-3 numa-btn-h-sm rounded-xl border border-[#E4E4E7] dark:border-white/[0.09] text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] shrink-0 numa-press"
                   >
@@ -427,6 +429,7 @@ export function CheckinView({
                 />
                 <button
                   type="button"
+                  data-numa-feedback="custom"
                   onClick={handleStampToday}
                   className="px-3 h-8 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-[11px] font-medium shrink-0 numa-press"
                 >

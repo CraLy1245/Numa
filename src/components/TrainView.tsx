@@ -167,8 +167,8 @@ export function TrainView({
   );
 
   const focusListRef = useRef<HTMLDivElement | null>(null);
-  const focusPageSize = useAutoPageSize(focusListRef, 40, {
-    reservedHeight: 30,
+  const focusPageSize = useAutoPageSize(focusListRef, 44, {
+    reservedHeight: 32,
     min: 1,
     max: 6,
     fallback: 4,

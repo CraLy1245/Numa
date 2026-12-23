@@ -1,5 +1,6 @@
-import { useRef, type KeyboardEvent } from 'react';
+import { useRef, type KeyboardEvent, type PointerEvent } from 'react';
 import type { LucideIcon } from 'lucide-react';
+import { triggerImmediateControlFeedback } from '../engine/touchFeedback';
 
 export interface SegmentedPagerItem<T extends string> {
   id: T;
@@ -27,6 +28,7 @@ export function SegmentedPager<T extends string>({
   className = '',
 }: SegmentedPagerProps<T>) {
   const btnRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const lastPointerAtRef = useRef<Record<string, number>>({});
   const activeIdx = Math.max(
     0,
     items.findIndex((item) => item.id === value)
@@ -35,11 +37,29 @@ export function SegmentedPager<T extends string>({
   const isDense = count >= 4;
   const isUltraDense = count >= 6;
 
+  const handlePointerDown = (e: PointerEvent<HTMLButtonElement>, id: T) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    lastPointerAtRef.current[id] = performance.now();
+    if (id !== value) {
+      triggerImmediateControlFeedback('ui');
+      onChange(id);
+    }
+  };
+
+  const handleClick = (id: T) => {
+    if (performance.now() - (lastPointerAtRef.current[id] ?? 0) < 500) return;
+    if (id !== value) {
+      triggerImmediateControlFeedback('ui');
+      onChange(id);
+    }
+  };
+
   const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
     const delta = e.key === 'ArrowRight' ? 1 : -1;
     const nextIdx = (idx + delta + items.length) % items.length;
+    triggerImmediateControlFeedback('ui');
     onChange(items[nextIdx].id);
     btnRefs.current[nextIdx]?.focus();
   };
@@ -48,7 +68,7 @@ export function SegmentedPager<T extends string>({
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={`relative grid p-1 select-none bg-[#EAEAEF]/90 dark:bg-[#131317] border border-[#E4E4E7]/80 dark:border-white/[0.06] ${
+      className={`relative grid p-1 select-none touch-none bg-[#EAEAEF]/90 dark:bg-[#131317] border border-[#E4E4E7]/80 dark:border-white/[0.06] ${
         size === 'sm' ? 'rounded-[11px]' : 'rounded-xl'
       } ${className}`}
       style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
@@ -62,7 +82,7 @@ export function SegmentedPager<T extends string>({
         style={{
           width: `calc((100% - 8px) / ${count})`,
           transform: `translate3d(${activeIdx * 100}%, 0, 0)`,
-          transition: 'transform 260ms var(--ease-spring)',
+          transition: 'transform 180ms var(--ease-spring)',
         }}
       />
 
@@ -81,11 +101,13 @@ export function SegmentedPager<T extends string>({
             }}
             type="button"
             role="tab"
+            data-numa-feedback="custom"
             aria-selected={isActive}
             tabIndex={isActive ? 0 : -1}
-            onClick={() => onChange(item.id)}
+            onPointerDown={(e) => handlePointerDown(e, item.id)}
+            onClick={() => handleClick(item.id)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
-            className={`relative z-10 flex items-center justify-center min-w-0 font-medium transition-colors duration-150 focus-visible:outline-none ${
+            className={`relative z-10 flex items-center justify-center min-w-0 font-medium transition-colors duration-120 focus-visible:outline-none ${
               isUltraDense
                 ? 'gap-0.5 px-0.5'
                 : isDense
@@ -105,7 +127,7 @@ export function SegmentedPager<T extends string>({
           >
             {Icon && (
               <Icon
-                className={`shrink-0 transition-colors duration-150 ${
+                className={`shrink-0 transition-colors duration-120 ${
                   size === 'sm' || isDense ? 'w-3 h-3' : 'w-3.5 h-3.5'
                 } ${
                   isActive

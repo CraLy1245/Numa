@@ -83,6 +83,13 @@ jobs:
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
             let xml = fs.readFileSync(manifestPath, "utf8");
 
+            if (!xml.includes("android.permission.VIBRATE")) {
+              xml = xml.replace(
+                "<application",
+                "    <uses-permission android:name=\"android.permission.VIBRATE\" />\n    <application"
+              );
+            }
+
             xml = xml.replace(/<application\b([\s\S]*?)>/, (full, attrs) => {
               let next = attrs;
               if (/\bandroid:allowBackup=/.test(next)) {
@@ -656,11 +663,63 @@ jobs:
           }
           EOF
 
-          # Patch MainActivity.java: register NumaHttpPlugin before super.onCreate and keep back-to-background behavior
+          # Add NumaHapticsPlugin.java: native View.performHapticFeedback for <2ms linear-motor haptics
+          cat <<'EOF' > android/app/src/main/java/com/numa/mentalmath/NumaHapticsPlugin.java
+          package com.numa.mentalmath;
+
+          import android.os.Build;
+          import android.view.HapticFeedbackConstants;
+          import android.view.View;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          @CapacitorPlugin(name = "NumaHaptics")
+          public class NumaHapticsPlugin extends Plugin {
+            @PluginMethod
+            public void trigger(PluginCall call) {
+              final String type = call.getString("type", "light");
+              final int feedbackConstant = mapFeedbackConstant(type);
+              getActivity().runOnUiThread(() -> {
+                View webView = getBridge() != null ? getBridge().getWebView() : null;
+                if (webView != null) {
+                  webView.performHapticFeedback(
+                      feedbackConstant,
+                      HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                }
+                call.resolve();
+              });
+            }
+
+            private static int mapFeedbackConstant(String type) {
+              if ("selection".equals(type)) {
+                return HapticFeedbackConstants.CLOCK_TICK;
+              }
+              if ("medium".equals(type)) {
+                return HapticFeedbackConstants.VIRTUAL_KEY;
+              }
+              if ("success".equals(type)) {
+                return Build.VERSION.SDK_INT >= 30
+                    ? HapticFeedbackConstants.CONFIRM
+                    : HapticFeedbackConstants.VIRTUAL_KEY;
+              }
+              if ("error".equals(type)) {
+                return Build.VERSION.SDK_INT >= 30
+                    ? HapticFeedbackConstants.REJECT
+                    : HapticFeedbackConstants.LONG_PRESS;
+              }
+              return HapticFeedbackConstants.KEYBOARD_TAP;
+            }
+          }
+          EOF
+
+          # Patch MainActivity.java: register plugins before super.onCreate, hide WebView scrollbars, keep back-to-background behavior
           cat <<'EOF' > android/app/src/main/java/com/numa/mentalmath/MainActivity.java
           package com.numa.mentalmath;
 
           import android.os.Bundle;
+          import android.view.View;
           import androidx.activity.OnBackPressedCallback;
           import com.getcapacitor.BridgeActivity;
 
@@ -668,7 +727,13 @@ jobs:
             @Override
             public void onCreate(Bundle savedInstanceState) {
               registerPlugin(NumaHttpPlugin.class);
+              registerPlugin(NumaHapticsPlugin.class);
               super.onCreate(savedInstanceState);
+              if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().setVerticalScrollBarEnabled(false);
+                getBridge().getWebView().setHorizontalScrollBarEnabled(false);
+                getBridge().getWebView().setOverScrollMode(View.OVER_SCROLL_NEVER);
+              }
               getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {

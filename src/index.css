@@ -68,6 +68,17 @@
     -webkit-touch-callout: default;
   }
 
+  * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
   button,
   a,
   [role="button"] {
@@ -129,10 +140,10 @@
       inset 0 1px 0 rgba(255, 255, 255, 0.14),
       0 2px 6px -2px rgba(9, 9, 11, 0.24);
     transition:
-      transform 130ms var(--ease-smooth),
-      box-shadow 180ms ease,
-      background-color 150ms ease,
-      opacity 150ms ease;
+      transform 115ms var(--ease-spring),
+      box-shadow 140ms ease,
+      background-color 120ms ease,
+      opacity 120ms ease;
   }
 
   .dark .numa-btn-primary {
@@ -141,8 +152,10 @@
       0 2px 8px -3px rgba(0, 0, 0, 0.55);
   }
 
+  .numa-btn-primary[data-pressed="true"]:not(:disabled),
   .numa-btn-primary:active:not(:disabled) {
-    transform: scale(0.985);
+    transition-duration: 0ms;
+    transform: scale(0.965);
   }
 
   /* Smooth linear progress bar without glow/flare */
@@ -177,23 +190,28 @@
     background: #60A5FA;
   }
 
-  /* Machined glass keycaps */
+  /* Machined glass keycaps with 0ms press-in and crisp spring rebound */
   .numa-keycap {
     background: linear-gradient(180deg, #FFFFFF 0%, #F7F7F9 100%);
     border: 1px solid rgba(228, 228, 231, 0.95);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.95),
-      0 2px 5px -2px rgba(9, 9, 11, 0.08);
+      0 2px 0 rgba(9, 9, 11, 0.08),
+      0 3px 6px -2px rgba(9, 9, 11, 0.1);
     transition:
-      transform 85ms var(--ease-smooth),
-      background 110ms ease,
-      border-color 110ms ease;
+      transform 105ms var(--ease-spring),
+      background-color 110ms ease,
+      border-color 110ms ease,
+      box-shadow 105ms ease;
   }
 
+  .numa-keycap[data-pressed="true"]:not(:disabled),
   .numa-keycap:active:not(:disabled) {
-    transform: scale(0.96);
-    background: linear-gradient(180deg, #F4F4F6 0%, #ECECF0 100%);
-    border-color: rgba(37, 99, 235, 0.35);
+    transition-duration: 0ms;
+    transform: translate3d(0, 1.5px, 0) scale(0.945);
+    background: linear-gradient(180deg, #EFEFF4 0%, #E6E6EE 100%);
+    border-color: rgba(37, 99, 235, 0.45);
+    box-shadow: inset 0 1px 2px rgba(9, 9, 11, 0.08);
   }
 
   .dark .numa-keycap {
@@ -201,67 +219,71 @@
     border: 1px solid rgba(255, 255, 255, 0.09);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.06),
-      0 3px 8px -3px rgba(0, 0, 0, 0.85);
+      0 2px 0 rgba(0, 0, 0, 0.9),
+      0 4px 10px -3px rgba(0, 0, 0, 0.85);
   }
 
+  .dark .numa-keycap[data-pressed="true"]:not(:disabled),
   .dark .numa-keycap:active:not(:disabled) {
-    transform: scale(0.96);
-    background: linear-gradient(180deg, #1F1F26 0%, #15151A 100%);
-    border-color: rgba(96, 165, 250, 0.42);
+    transition-duration: 0ms;
+    transform: translate3d(0, 1.5px, 0) scale(0.945);
+    background: linear-gradient(180deg, #23232C 0%, #17171E 100%);
+    border-color: rgba(96, 165, 250, 0.55);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.7);
   }
 
   .numa-keycap-util {
     background: linear-gradient(180deg, #F4F4F6 0%, #EAEAEF 100%);
     border: 1px solid rgba(212, 212, 216, 0.85);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.75),
+      0 2px 0 rgba(9, 9, 11, 0.06),
+      0 3px 6px -2px rgba(9, 9, 11, 0.08);
     transition:
-      transform 85ms var(--ease-smooth),
-      background 110ms ease,
-      border-color 110ms ease;
+      transform 105ms var(--ease-spring),
+      background-color 110ms ease,
+      border-color 110ms ease,
+      box-shadow 105ms ease;
   }
 
+  .numa-keycap-util[data-pressed="true"]:not(:disabled),
   .numa-keycap-util:active:not(:disabled) {
-    transform: scale(0.96);
-    background: #E4E4E9;
+    transition-duration: 0ms;
+    transform: translate3d(0, 1.5px, 0) scale(0.945);
+    background: #DFE0E7;
+    border-color: rgba(37, 99, 235, 0.35);
+    box-shadow: inset 0 1px 2px rgba(9, 9, 11, 0.08);
   }
 
   .dark .numa-keycap-util {
     background: linear-gradient(180deg, #1F1F24 0%, #151519 100%);
     border: 1px solid rgba(255, 255, 255, 0.075);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.045),
+      0 2px 0 rgba(0, 0, 0, 0.85),
+      0 4px 10px -3px rgba(0, 0, 0, 0.8);
   }
 
+  .dark .numa-keycap-util[data-pressed="true"]:not(:disabled),
   .dark .numa-keycap-util:active:not(:disabled) {
-    transform: scale(0.96);
-    background: #27272E;
+    transition-duration: 0ms;
+    transform: translate3d(0, 1.5px, 0) scale(0.945);
+    background: #2C2C35;
+    border-color: rgba(96, 165, 250, 0.45);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.7);
   }
 
-  /* Subtle unobtrusive inner-viewport scrollbar */
+  /* Unobtrusive inner-viewport scrolling with hidden scrollbar */
   .numa-scroll {
-    scrollbar-width: thin;
-    scrollbar-color: rgba(161, 161, 170, 0.35) transparent;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    -webkit-overflow-scrolling: touch;
   }
 
   .numa-scroll::-webkit-scrollbar {
-    width: 3px;
-    height: 3px;
-  }
-
-  .numa-scroll::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  .numa-scroll::-webkit-scrollbar-thumb {
-    border-radius: 9999px;
-    background: rgba(161, 161, 170, 0.35);
-  }
-
-  .dark .numa-scroll {
-    scrollbar-color: rgba(82, 82, 91, 0.45) transparent;
-  }
-
-  .dark .numa-scroll::-webkit-scrollbar-thumb {
-    background: rgba(82, 82, 91, 0.45);
+    display: none;
+    width: 0;
+    height: 0;
   }
 
   /* Directional 3-state spatial cross-slide for keep-alive main tabs */
@@ -282,33 +304,33 @@
     pointer-events: auto;
     z-index: 2;
     transition:
-      opacity 260ms var(--ease-dock),
-      transform 340ms var(--ease-dock),
+      opacity 160ms var(--ease-dock),
+      transform 200ms var(--ease-dock),
       visibility 0s linear 0s;
   }
 
   .numa-tab-panel[data-state="before"] {
     opacity: 0;
-    transform: translate3d(-24px, 0, 0) scale(0.985);
+    transform: translate3d(-14px, 0, 0) scale(0.99);
     visibility: hidden;
     pointer-events: none;
     z-index: 1;
     transition:
-      opacity 210ms var(--ease-dock),
-      transform 320ms var(--ease-dock),
-      visibility 0s linear 320ms;
+      opacity 140ms var(--ease-dock),
+      transform 190ms var(--ease-dock),
+      visibility 0s linear 190ms;
   }
 
   .numa-tab-panel[data-state="after"] {
     opacity: 0;
-    transform: translate3d(24px, 0, 0) scale(0.985);
+    transform: translate3d(14px, 0, 0) scale(0.99);
     visibility: hidden;
     pointer-events: none;
     z-index: 1;
     transition:
-      opacity 210ms var(--ease-dock),
-      transform 320ms var(--ease-dock),
-      visibility 0s linear 320ms;
+      opacity 140ms var(--ease-dock),
+      transform 190ms var(--ease-dock),
+      visibility 0s linear 190ms;
   }
 
   /* Directional spatial cross-slide for keep-alive sub-pages */
@@ -327,33 +349,33 @@
     pointer-events: auto;
     z-index: 2;
     transition:
-      opacity 240ms var(--ease-dock),
-      transform 300ms var(--ease-dock),
+      opacity 150ms var(--ease-dock),
+      transform 180ms var(--ease-dock),
       visibility 0s linear 0s;
   }
 
   .numa-page-layer[data-state="before"] {
     opacity: 0;
-    transform: translate3d(-16px, 0, 0);
+    transform: translate3d(-10px, 0, 0);
     visibility: hidden;
     pointer-events: none;
     z-index: 1;
     transition:
-      opacity 190ms var(--ease-dock),
-      transform 280ms var(--ease-dock),
-      visibility 0s linear 280ms;
+      opacity 130ms var(--ease-dock),
+      transform 170ms var(--ease-dock),
+      visibility 0s linear 170ms;
   }
 
   .numa-page-layer[data-state="after"] {
     opacity: 0;
-    transform: translate3d(16px, 0, 0);
+    transform: translate3d(10px, 0, 0);
     visibility: hidden;
     pointer-events: none;
     z-index: 1;
     transition:
-      opacity 190ms var(--ease-dock),
-      transform 280ms var(--ease-dock),
-      visibility 0s linear 280ms;
+      opacity 130ms var(--ease-dock),
+      transform 170ms var(--ease-dock),
+      visibility 0s linear 170ms;
   }
 }
 
@@ -430,10 +452,13 @@
 
 .no-scrollbar {
   scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+  width: 0;
+  height: 0;
 }
 
 @keyframes numa-caret-blink {
@@ -491,23 +516,23 @@
 
 @keyframes numa-digit-pop {
   0% {
-    opacity: 0.72;
-    transform: scale(0.95);
+    opacity: 0.88;
+    transform: translate3d(0, 1.5px, 0) scale(0.97);
   }
   100% {
     opacity: 1;
-    transform: scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
 .numa-digit-pop {
-  animation: numa-digit-pop 120ms var(--ease-smooth) both;
+  animation: numa-digit-pop 75ms var(--ease-smooth) both;
 }
 
 @keyframes numa-question-enter {
   from {
     opacity: 0;
-    transform: translate3d(0, 5px, 0) scale(0.99);
+    transform: translate3d(0, 4px, 0) scale(0.992);
   }
   to {
     opacity: 1;
@@ -516,7 +541,7 @@
 }
 
 .numa-question-in {
-  animation: numa-question-enter 180ms var(--ease-smooth) both;
+  animation: numa-question-enter 130ms var(--ease-smooth) both;
 }
 
 @keyframes numa-pop-enter {
@@ -564,15 +589,17 @@
 
 .numa-press {
   transition:
-    transform 120ms var(--ease-smooth),
-    background-color 150ms ease,
-    border-color 150ms ease,
-    color 150ms ease,
-    box-shadow 180ms ease;
+    transform 115ms var(--ease-spring),
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease,
+    box-shadow 140ms ease;
 }
 
+.numa-press[data-pressed="true"]:not(:disabled),
 .numa-press:active:not(:disabled) {
-  transform: scale(0.985);
+  transition-duration: 0ms;
+  transform: scale(0.965);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -603,9 +630,13 @@
     transition: none;
   }
 
+  .numa-btn-primary[data-pressed="true"]:not(:disabled),
   .numa-btn-primary:active:not(:disabled),
+  .numa-keycap[data-pressed="true"]:not(:disabled),
   .numa-keycap:active:not(:disabled),
+  .numa-keycap-util[data-pressed="true"]:not(:disabled),
   .numa-keycap-util:active:not(:disabled),
+  .numa-press[data-pressed="true"]:not(:disabled),
   .numa-press:active:not(:disabled) {
     transform: none;
   }

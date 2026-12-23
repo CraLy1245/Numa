@@ -14,6 +14,14 @@ import {
 import { ALL_TAG_IDS, TAG_CATALOG } from './tagCatalog';
 import { getTechniqueGuide, TECHNIQUE_LIBRARY } from './techniques';
 import {
+  playFeedbackTone,
+  setAudioKeepAlive,
+  synthesizeFeedbackSamples,
+  warmUpAudio,
+  type SoundFeedbackType,
+} from './sound';
+import { triggerHaptic } from './haptics';
+import {
   buildEndpointUrl,
   buildGeminiGenerateUrl,
   buildGeminiModelsUrl,
@@ -1740,4 +1748,60 @@ test('theme preference supports system auto mode, sanitization, cycling, and bac
     parseBackupPayload(JSON.stringify(invalidBackup), base).settings.theme,
     'system'
   );
+});
+
+test('synthesizeFeedbackSamples produces calibrated bounded waveforms and audio/haptics stay safe in Node', () => {
+  const sampleRate = 44100;
+  const minPeaks: Record<SoundFeedbackType, number> = {
+    tap: 0.3,
+    util: 0.25,
+    ui: 0.15,
+    correct: 0.25,
+    wrong: 0.25,
+  };
+  const first3MsSamples = Math.round(sampleRate * 0.003);
+
+  for (const type of Object.keys(minPeaks) as SoundFeedbackType[]) {
+    const samples = synthesizeFeedbackSamples(type, sampleRate);
+    assert.ok(samples instanceof Float32Array);
+    assert.ok(samples.length > 0, `${type} samples should be non-empty`);
+
+    let peak = 0;
+    let earlyEnergy = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      assert.ok(Number.isFinite(s), `${type}[${i}] must be finite`);
+      assert.ok(s >= -1 && s <= 1, `${type}[${i}] must lie within [-1, 1]`);
+      const abs = Math.abs(s);
+      if (abs > peak) peak = abs;
+      if (i < first3MsSamples) earlyEnergy += abs;
+    }
+
+    assert.ok(
+      peak >= minPeaks[type],
+      `${type} peak ${peak.toFixed(3)} should be >= ${minPeaks[type]}`
+    );
+    assert.ok(
+      earlyEnergy > 0.05,
+      `${type} should have immediate transient energy in first 3ms (got ${earlyEnergy.toFixed(4)})`
+    );
+
+    // Deterministic repeatability
+    const replay = synthesizeFeedbackSamples(type, sampleRate);
+    assert.equal(replay.length, samples.length);
+    assert.equal(replay[0], samples[0]);
+    assert.equal(replay[Math.floor(samples.length / 2)], samples[Math.floor(samples.length / 2)]);
+  }
+
+  // Node/SSR safety (no window/document/AudioContext)
+  assert.doesNotThrow(() => warmUpAudio());
+  assert.doesNotThrow(() => setAudioKeepAlive(true));
+  assert.doesNotThrow(() => setAudioKeepAlive(false));
+  for (const type of Object.keys(minPeaks) as SoundFeedbackType[]) {
+    assert.doesNotThrow(() => playFeedbackTone(type, true));
+    assert.doesNotThrow(() => playFeedbackTone(type, false));
+  }
+  for (const h of ['selection', 'light', 'medium', 'success', 'error'] as const) {
+    assert.doesNotThrow(() => triggerHaptic(h));
+  }
 });

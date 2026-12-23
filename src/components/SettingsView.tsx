@@ -48,6 +48,8 @@ import {
   type FetchModelsResult,
   type NetworkDiagnosticReport,
 } from '../engine/aiService';
+import { playFeedbackTone } from '../engine/sound';
+import { triggerHaptic } from '../engine/haptics';
 import { PagedViewport } from './PagedViewport';
 import { SegmentedPager } from './SegmentedPager';
 
@@ -363,7 +365,7 @@ export function SettingsView({
   };
 
   const appVersion =
-    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.10';
+    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.11';
 
   const aiTabDot =
     activeCfg.lastVerified && activeCfg.lastVerified.model === activeModel
@@ -466,17 +468,25 @@ export function SettingsView({
                         按键音效
                       </div>
                       <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-                        清脆按键音与答对/答错微提示音
+                        增强机械按键音、界面微触音与答对/答错提示音
                       </div>
                     </div>
                     <button
                       type="button"
                       role="switch"
+                      data-numa-feedback="custom"
                       aria-checked={settings.soundFeedback}
                       aria-label="切换按键轻音反馈"
-                      onClick={() =>
-                        onUpdateSettings({ soundFeedback: !settings.soundFeedback })
-                      }
+                      onClick={() => {
+                        const nextEnabled = !settings.soundFeedback;
+                        onUpdateSettings({ soundFeedback: nextEnabled });
+                        if (nextEnabled) {
+                          playFeedbackTone('tap', true);
+                          triggerHaptic('light');
+                        } else {
+                          triggerHaptic('selection');
+                        }
+                      }}
                       className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-200 shrink-0 ${
                         settings.soundFeedback
                           ? 'bg-[#2563EB]'
@@ -487,9 +497,9 @@ export function SettingsView({
                         className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform duration-200 ease-out ${
                           settings.soundFeedback ? 'translate-x-5' : 'translate-x-0'
                         }`}
-                  />
-                </button>
-              </div>
+                      />
+                    </button>
+                  </div>
 
               <div className="p-4 flex items-center justify-between gap-3">
                 <div>
