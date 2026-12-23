@@ -70,9 +70,13 @@ import {
   createBackupPayload,
   createInitialState,
   DEFAULT_PLAN,
+  getNextThemePreference,
   loadActiveDrillDraft,
   loadNumaState,
+  normalizeLoadedState,
   parseBackupPayload,
+  resolveTheme,
+  sanitizeTheme,
   saveActiveDrillDraft,
 } from './storage';
 
@@ -1688,3 +1692,52 @@ test('daily practice check-in engine computes streaks, monthly calendar, and bac
   assert.equal(parsed.checkins?.['2026-05-15']?.note, '坚持练习两位借位减法');
 });
 
+test('theme preference supports system auto mode, sanitization, cycling, and backup compatibility', () => {
+  assert.equal(createInitialState().settings.theme, 'system');
+
+  assert.equal(sanitizeTheme('system'), 'system');
+  assert.equal(sanitizeTheme('light'), 'light');
+  assert.equal(sanitizeTheme('dark'), 'dark');
+  assert.equal(sanitizeTheme('invalid'), 'system');
+  assert.equal(sanitizeTheme(undefined), 'system');
+
+  assert.equal(resolveTheme('system', true), 'dark');
+  assert.equal(resolveTheme('system', false), 'light');
+  assert.equal(resolveTheme('light', true), 'light');
+  assert.equal(resolveTheme('dark', false), 'dark');
+
+  assert.equal(getNextThemePreference('system'), 'light');
+  assert.equal(getNextThemePreference('light'), 'dark');
+  assert.equal(getNextThemePreference('dark'), 'system');
+
+  const base = createInitialState();
+  assert.equal(
+    normalizeLoadedState({ ...base, settings: { ...base.settings, theme: 'light' } }).settings.theme,
+    'light'
+  );
+  assert.equal(
+    normalizeLoadedState({ ...base, settings: { ...base.settings, theme: 'dark' } }).settings.theme,
+    'dark'
+  );
+  assert.equal(
+    normalizeLoadedState({ ...base, settings: { ...base.settings, theme: 'sepia' } }).settings.theme,
+    'system'
+  );
+
+  const darkBackup = JSON.stringify(
+    createBackupPayload({ ...base, settings: { ...base.settings, theme: 'dark' } })
+  );
+  assert.equal(parseBackupPayload(darkBackup, base).settings.theme, 'dark');
+
+  const legacyLightBackup = JSON.stringify(
+    createBackupPayload({ ...base, settings: { ...base.settings, theme: 'light' } })
+  );
+  assert.equal(parseBackupPayload(legacyLightBackup, base).settings.theme, 'light');
+
+  const invalidBackup = JSON.parse(darkBackup);
+  invalidBackup.data.settings.theme = 'oled-auto';
+  assert.equal(
+    parseBackupPayload(JSON.stringify(invalidBackup), base).settings.theme,
+    'system'
+  );
+});

@@ -14,9 +14,11 @@ import type {
   NumaState,
   ProviderPresetId,
   ProviderVerificationState,
+  ResolvedTheme,
   SessionMode,
   SessionRecord,
   TagId,
+  ThemePreference,
   ThinkingMode,
 } from '../types/numa';
 import { createDefaultAIConfig, PROVIDER_PRESETS } from './aiService';
@@ -57,6 +59,31 @@ export function sanitizeThinkingMode(val: unknown): ThinkingMode {
     return val as ThinkingMode;
   }
   return 'auto';
+}
+
+export function sanitizeTheme(val: unknown): ThemePreference {
+  if (val === 'system' || val === 'light' || val === 'dark') {
+    return val;
+  }
+  return 'system';
+}
+
+export function resolveTheme(
+  preference: ThemePreference,
+  systemPrefersDark: boolean
+): ResolvedTheme {
+  if (preference === 'system') {
+    return systemPrefersDark ? 'dark' : 'light';
+  }
+  return preference;
+}
+
+export function getNextThemePreference(
+  current: ThemePreference
+): ThemePreference {
+  if (current === 'system') return 'light';
+  if (current === 'light') return 'dark';
+  return 'system';
 }
 
 export function sanitizeLastVerified(
@@ -315,7 +342,7 @@ export function sanitizeCheckins(
 export function createInitialState(): NumaState {
   return {
     settings: {
-      theme: 'light',
+      theme: 'system',
       autoJudge: true,
       soundFeedback: true,
       defaultQuestionCount: 15,
@@ -370,6 +397,7 @@ export function normalizeLoadedState(raw: unknown): NumaState {
       settings: {
         ...initial.settings,
         ...(parsed.settings ?? {}),
+        theme: sanitizeTheme(parsed.settings?.theme),
         networkProxy: sanitizeNetworkProxy(parsed.settings?.networkProxy),
       },
       aiConfig: {
@@ -708,6 +736,10 @@ export function parseBackupPayload(
     settings: {
       ...currentState.settings,
       ...(d.settings ?? {}),
+      theme:
+        d.settings?.theme !== undefined
+          ? sanitizeTheme(d.settings.theme)
+          : sanitizeTheme(currentState.settings.theme),
       networkProxy: d.settings?.networkProxy
         ? sanitizeNetworkProxy(d.settings.networkProxy)
         : sanitizeNetworkProxy(currentState.settings.networkProxy),

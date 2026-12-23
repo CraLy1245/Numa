@@ -9,6 +9,7 @@ import type {
   PlanSubTab,
   ProviderConfig,
   ProviderPresetId,
+  ResolvedTheme,
   SessionRecord,
   SettingsSubTab,
   TabId,
@@ -21,10 +22,12 @@ import {
   createBackupPayload,
   createInitialState,
   DEFAULT_PLAN,
+  getNextThemePreference,
   hasLocalStorageState,
   loadActiveDrillDraft,
   loadNumaState,
   parseBackupPayload,
+  resolveTheme,
   restoreStateFromIndexedDB,
   saveActiveDrillDraft,
   saveNumaState,
@@ -67,8 +70,18 @@ import { SettingsView } from './components/SettingsView';
 
 const TAB_ORDER: TabId[] = ['train', 'checkin', 'plan', 'stats', 'settings'];
 
+function getSystemPrefersDark(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
 export default function App() {
   const [state, setState] = useState<NumaState>(() => loadNumaState());
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    getSystemPrefersDark()
+  );
   const hadLocalAtBootRef = useRef(hasLocalStorageState());
   const [storageReady, setStorageReady] = useState(() => hadLocalAtBootRef.current);
   const [activeTab, setActiveTab] = useState<TabId>('train');
@@ -160,15 +173,80 @@ export default function App() {
     };
   }, []);
 
-  // Sync Tailwind dark class on <html>
+  // Track OS/system color scheme changes (plus visibilitychange/focus re-sync for Android OEM ROMs)
   useEffect(() => {
-    const root = document.documentElement;
-    if (state.settings.theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
     }
-  }, [state.settings.theme]);
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const sync = () => setSystemPrefersDark(mql.matches);
+    sync();
+
+    const handleChange = (e: MediaQueryListEvent) => {
+      setSystemPrefersDark(e.matches);
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handleChange);
+    } else if (typeof mql.addListener === 'function') {
+      mql.addListener(handleChange);
+    }
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        sync();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', sync);
+
+    return () => {
+      if (typeof mql.removeEventListener === 'function') {
+        mql.removeEventListener('change', handleChange);
+      } else if (typeof mql.removeListener === 'function') {
+        mql.removeListener(handleChange);
+      }
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', sync);
+    };
+  }, []);
+
+  const resolvedTheme: ResolvedTheme = resolveTheme(
+    state.settings.theme,
+    systemPrefersDark
+  );
+
+  // Sync Tailwind dark class on <html>, theme-color meta, and Capacitor 8 SystemBars
+  useEffect(() => {
+    const isDark = resolvedTheme === 'dark';
+    document.documentElement.classList.toggle('dark', isDark);
+
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', isDark ? '#000000' : '#F8F9FB');
+    }
+
+    try {
+      const cap = (
+        window as {
+          Capacitor?: {
+            Plugins?: {
+              SystemBars?: {
+                setStyle?: (opts: { style: 'DARK' | 'LIGHT' }) => Promise<void> | void;
+              };
+            };
+          };
+        }
+      ).Capacitor;
+      const result = cap?.Plugins?.SystemBars?.setStyle?.({
+        style: isDark ? 'DARK' : 'LIGHT',
+      });
+      if (result && typeof result.catch === 'function') {
+        result.catch(() => {});
+      }
+    } catch {
+      // Ignore when running outside Capacitor or unsupported WebView
+    }
+  }, [resolvedTheme]);
 
   // Sync network proxy settings immediately into native transport layer
   useEffect(() => {
@@ -899,7 +977,8 @@ export default function App() {
                 aria-hidden={activeTab !== 'train'}
               >
                 <TrainView
-                  theme={state.settings.theme}
+                  themePreference={state.settings.theme}
+                  resolvedTheme={resolvedTheme}
                   defaultQuestionCount={state.settings.defaultQuestionCount}
                   placementCompleted={state.placementCompleted}
                   estimatedLevel={state.estimatedLevel}
@@ -909,8 +988,7 @@ export default function App() {
                   hasAnyHistory={state.sessions.length > 0}
                   onToggleTheme={() =>
                     updateSettings({
-                      theme:
-                        state.settings.theme === 'dark' ? 'light' : 'dark',
+                      theme: getNextThemePreference(state.settings.theme),
                     })
                   }
                   onSetQuestionCount={(defaultQuestionCount) =>
@@ -1019,7 +1097,7 @@ export default function App() {
                 <StatsView
                   sessions={state.sessions}
                   estimatedLevel={state.estimatedLevel}
-                  theme={state.settings.theme}
+                  theme={resolvedTheme}
                   reviewQueue={reviewQueue}
                   onStartPlacement={handleStartPlacement}
                   onStartReviewDrill={handleStartReviewDrill}
@@ -1040,6 +1118,7 @@ export default function App() {
               >
                 <SettingsView
                   settings={state.settings}
+                  resolvedTheme={resolvedTheme}
                   aiConfig={state.aiConfig}
                   sessionCount={state.sessions.length}
                   isVisible={activeTab === 'settings'}

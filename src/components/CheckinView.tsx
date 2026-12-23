@@ -92,7 +92,6 @@ export function CheckinView({
   const [noteDraft, setNoteDraft] = useState(summary.today.note ?? '');
   const [noteSavedToast, setNoteSavedToast] = useState(false);
   const [badgeSheetOpen, setBadgeSheetOpen] = useState(false);
-  const [celebrateKey, setCelebrateKey] = useState(0);
   const [toastTier, setToastTier] = useState<BadgeTier | null>(null);
 
   const prevTotalDaysRef = useRef<number | null>(null);
@@ -105,7 +104,7 @@ export function CheckinView({
     [summary.totalCheckinDays]
   );
 
-  // Guard upgrade celebration against cold-start IDB hydration and bulk imports
+  // Guard upgrade toast against cold-start IDB hydration and bulk imports
   useEffect(() => {
     const totalDays = summary.totalCheckinDays;
     if (!storageReady) {
@@ -133,7 +132,6 @@ export function CheckinView({
     if (isActive && pendingUnlockTierRef.current) {
       const unlocked = pendingUnlockTierRef.current;
       pendingUnlockTierRef.current = null;
-      setCelebrateKey((k) => k + 1);
       setToastTier(unlocked);
       const now = Date.now();
       if (now - lastFeedbackMsRef.current > 350) {
@@ -266,18 +264,12 @@ export function CheckinView({
             }
             className="shrink-0 -ml-1 rounded-full numa-press focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:focus-visible:ring-[#60A5FA]"
           >
-            <div
-              key={celebrateKey}
-              className={celebrateKey > 0 ? 'numa-badge-pop' : undefined}
-            >
-              <BadgeEmblem
-                tier={displayBadge}
-                size={44}
-                locked={!currentBadge}
-                ribbon={false}
-                fx={Boolean(currentBadge)}
-              />
-            </div>
+            <BadgeEmblem
+              tier={displayBadge}
+              size={44}
+              locked={!currentBadge}
+              ribbon={false}
+            />
           </button>
 
           <div className="min-w-0">
@@ -674,7 +666,6 @@ export function CheckinView({
       <BadgeWallSheet
         open={badgeSheetOpen}
         totalCheckinDays={summary.totalCheckinDays}
-        celebrateKey={celebrateKey}
         onClose={() => setBadgeSheetOpen(false)}
       />
 
@@ -688,10 +679,10 @@ export function CheckinView({
                 setToastTier(null);
                 setBadgeSheetOpen(true);
               }}
-              className="pointer-events-auto numa-badge-toast w-full max-w-sm rounded-2xl bg-white dark:bg-[#141418] border border-[#E4E4E7] dark:border-white/[0.12] px-3 py-2.5 shadow-2xl flex items-center gap-2.5 text-left numa-press"
+              className="pointer-events-auto numa-pop-in w-full max-w-sm rounded-2xl bg-white dark:bg-[#141418] border border-[#E4E4E7] dark:border-white/[0.12] px-3 py-2.5 shadow-2xl flex items-center gap-2.5 text-left numa-press"
             >
               <div className="shrink-0">
-                <BadgeEmblem tier={toastTier} size={42} ribbon={false} fx />
+                <BadgeEmblem tier={toastTier} size={42} ribbon={false} />
               </div>
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">

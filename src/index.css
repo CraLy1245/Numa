@@ -575,94 +575,13 @@
   transform: scale(0.985);
 }
 
-@keyframes numa-badge-pop {
-  0% {
-    opacity: 0;
-    transform: scale(0.38) rotate(-24deg);
-  }
-  55% {
-    opacity: 1;
-    transform: scale(1.12) rotate(4deg);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1) rotate(0deg);
-  }
-}
-
-.numa-badge-pop {
-  animation: numa-badge-pop 760ms cubic-bezier(0.2, 1.45, 0.4, 1) both;
-}
-
-@keyframes numa-badge-float {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0);
-  }
-  50% {
-    transform: translate3d(0, -4px, 0);
-  }
-}
-
-.numa-badge-float {
-  animation: numa-badge-float 4.2s ease-in-out infinite;
-}
-
-@keyframes numa-badge-rays {
-  0% {
-    opacity: 0;
-    transform: rotate(0deg) scale(0.5);
-  }
-  25% {
-    opacity: 0.85;
-  }
-  100% {
-    opacity: 0;
-    transform: rotate(70deg) scale(1.15);
-  }
-}
-
-.numa-badge-rays {
-  position: absolute;
-  inset: -32%;
-  border-radius: 9999px;
-  pointer-events: none;
-  background: repeating-conic-gradient(
-    from 0deg,
-    transparent 0deg 9deg,
-    var(--badge-glow, rgba(251, 191, 36, 0.45)) 9deg 13deg
-  );
-  -webkit-mask: radial-gradient(circle, #000 18%, transparent 62%);
-  mask: radial-gradient(circle, #000 18%, transparent 62%);
-  animation: numa-badge-rays 1.6s ease-out both;
-}
-
-@keyframes numa-badge-toast-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, -18px, 0) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-.numa-badge-toast {
-  animation: numa-badge-toast-in 380ms cubic-bezier(0.2, 1.25, 0.4, 1) both;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .numa-caret,
   .numa-shake,
   .numa-view-in,
   .numa-digit-pop,
   .numa-question-in,
-  .numa-pop-in,
-  .numa-badge-pop,
-  .numa-badge-float,
-  .numa-badge-rays,
-  .numa-badge-toast {
+  .numa-pop-in {
     animation: none;
   }
 

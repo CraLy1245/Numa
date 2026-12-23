@@ -30,6 +30,7 @@ import type {
   NetworkProxySettings,
   ProviderConfig,
   ProviderPresetId,
+  ResolvedTheme,
   SettingsSubTab,
   ThinkingMode,
 } from '../types/numa';
@@ -52,6 +53,7 @@ import { SegmentedPager } from './SegmentedPager';
 
 interface SettingsViewProps {
   settings: AppSettings;
+  resolvedTheme: ResolvedTheme;
   aiConfig: AIConfig;
   sessionCount: number;
   isVisible?: boolean;
@@ -73,6 +75,7 @@ const SETTINGS_PAGES: SettingsSubTab[] = ['general', 'ai', 'network', 'data'];
 
 export function SettingsView({
   settings,
+  resolvedTheme,
   aiConfig,
   sessionCount,
   isVisible = true,
@@ -360,7 +363,7 @@ export function SettingsView({
   };
 
   const appVersion =
-    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.8';
+    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.9';
 
   const aiTabDot =
     activeCfg.lastVerified && activeCfg.lastVerified.model === activeModel
@@ -401,21 +404,24 @@ export function SettingsView({
               <>
                 <section className="numa-surface rounded-2xl divide-y divide-[#EAEAEA] dark:divide-white/[0.06]">
                   <div className="p-4 flex items-center justify-between gap-3">
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
                         界面外观
                       </div>
                       <div className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-                        浅色或 OLED 纯黑模式
+                        {settings.theme === 'system'
+                          ? `跟随系统自动切换（当前${resolvedTheme === 'dark' ? '纯黑' : '浅色'}）`
+                          : '支持跟随系统、浅色或 OLED 纯黑'}
                       </div>
                     </div>
-                    <div className="w-[116px] shrink-0" data-no-swipe="true">
+                    <div className="w-[148px] shrink-0" data-no-swipe="true">
                       <SegmentedPager
                         size="sm"
                         ariaLabel="界面外观切换"
                         value={settings.theme}
                         onChange={(theme) => onUpdateSettings({ theme })}
                         items={[
+                          { id: 'system', label: '自动' },
                           { id: 'light', label: '浅色' },
                           { id: 'dark', label: '纯黑' },
                         ]}

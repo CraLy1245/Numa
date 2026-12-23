@@ -8,16 +8,24 @@ import {
   Moon,
   Play,
   Sun,
+  SunMoon,
   Zap,
 } from 'lucide-react';
-import type { AIStagePlan, LevelId, ReviewItem } from '../types/numa';
+import type {
+  AIStagePlan,
+  LevelId,
+  ResolvedTheme,
+  ReviewItem,
+  ThemePreference,
+} from '../types/numa';
 import { LEVEL_CATALOG } from '../engine/tagCatalog';
 import type { TodayProgress } from '../engine/analytics';
 import { PagedViewport } from './PagedViewport';
 import { SegmentedPager } from './SegmentedPager';
 
 interface TrainViewProps {
-  theme: 'light' | 'dark';
+  themePreference: ThemePreference;
+  resolvedTheme: ResolvedTheme;
   defaultQuestionCount: number;
   placementCompleted: boolean;
   estimatedLevel: LevelId;
@@ -42,7 +50,8 @@ const COUNT_ITEMS = [
 ];
 
 export function TrainView({
-  theme,
+  themePreference,
+  resolvedTheme,
   defaultQuestionCount,
   placementCompleted,
   estimatedLevel,
@@ -58,6 +67,20 @@ export function TrainView({
   onStartLevelDrill,
 }: TrainViewProps) {
   const [subTab, setSubTab] = useState<TrainSubTab>('focus');
+
+  const themeTitle =
+    themePreference === 'system'
+      ? `外观：跟随系统（当前${resolvedTheme === 'dark' ? '纯黑' : '浅色'}）`
+      : themePreference === 'light'
+        ? '外观：浅色模式'
+        : '外观：纯黑模式';
+
+  const themeAriaLabel =
+    themePreference === 'system'
+      ? `当前外观为跟随系统（${resolvedTheme === 'dark' ? '纯黑' : '浅色'}），点击切换至浅色模式`
+      : themePreference === 'light'
+        ? '当前外观为浅色模式，点击切换至纯黑深色模式'
+        : '当前外观为纯黑深色模式，点击切换至跟随系统';
 
   const dailyPct = Math.min(
     100,
@@ -76,7 +99,7 @@ export function TrainView({
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       {/* Fixed Header */}
-      <header className="shrink-0 px-5 pt-safe pb-2.5 flex items-center justify-between gap-3">
+      <header className="shrink-0 numa-px pt-safe pb-2.5 flex items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
@@ -97,10 +120,13 @@ export function TrainView({
         <button
           type="button"
           onClick={onToggleTheme}
+          title={themeTitle}
           className="numa-surface w-9 h-9 rounded-xl text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] flex items-center justify-center numa-press shrink-0"
-          aria-label={theme === 'dark' ? '切换至浅色模式' : '切换至纯黑深色模式'}
+          aria-label={themeAriaLabel}
         >
-          {theme === 'dark' ? (
+          {themePreference === 'system' ? (
+            <SunMoon className="w-[17px] h-[17px] text-[#2563EB] dark:text-[#60A5FA]" />
+          ) : themePreference === 'light' ? (
             <Sun className="w-[17px] h-[17px]" />
           ) : (
             <Moon className="w-[17px] h-[17px]" />
@@ -109,7 +135,7 @@ export function TrainView({
       </header>
 
       {/* Top Feature Pager */}
-      <div className="shrink-0 px-5 pb-3">
+      <div className="shrink-0 numa-px pb-2">
         <SegmentedPager
           ariaLabel="训练功能分页切换"
           value={subTab}
@@ -127,12 +153,14 @@ export function TrainView({
         pageCount={TRAIN_PAGES.length}
         pageKey={subTab}
         onChangeIndex={(idx) => setSubTab(TRAIN_PAGES[idx])}
-        contentClassName="px-5 pb-4 space-y-3.5"
+        contentClassName="numa-px"
         pages={[
           {
             key: 'focus',
             render: () => (
               <>
+                <div className="flex-[0.85] min-h-2 shrink-0" aria-hidden="true" />
+                <div className="shrink-0 w-full space-y-4">
                 {/* Crisp Hero Card */}
                 <section className="numa-surface-hero rounded-2xl p-5 space-y-4">
               {!placementCompleted ? (
@@ -200,7 +228,7 @@ export function TrainView({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 py-2.5 border-y border-[#EAEAEA]/80 dark:border-white/[0.06]">
+                  <div className="grid grid-cols-3 gap-2 py-3 border-y border-[#EAEAEA]/80 dark:border-white/[0.06]">
                     <div>
                       <div className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
                         目标正确率
@@ -315,75 +343,83 @@ export function TrainView({
                 </button>
               )}
             </div>
+                </div>
+                <div className="flex-[1.15] min-h-4 shrink-0" aria-hidden="true" />
               </>
             ),
           },
           {
             key: 'levels',
             render: () => (
-              <section className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">
-                    智能倾角加权弱项 · L1–L6
-                  </span>
+              <>
+                <div className="flex-[0.85] min-h-2 shrink-0" aria-hidden="true" />
+                <div className="shrink-0 w-full space-y-3.5">
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                      智能倾角加权弱项 · L1–L6
+                    </span>
 
-                  <div className="w-[152px] shrink-0" data-no-swipe="true">
-                    <SegmentedPager
-                      size="sm"
-                      ariaLabel="自由练每组题量"
-                      items={COUNT_ITEMS}
-                      value={String(defaultQuestionCount)}
-                      onChange={(val) => onSetQuestionCount(Number(val))}
-                    />
+                    <div className="w-[152px] shrink-0" data-no-swipe="true">
+                      <SegmentedPager
+                        size="sm"
+                        ariaLabel="自由练每组题量"
+                        items={COUNT_ITEMS}
+                        value={String(defaultQuestionCount)}
+                        onChange={(val) => onSetQuestionCount(Number(val))}
+                      />
+                    </div>
                   </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
-                  {LEVEL_CATALOG.map((lvl) => {
-                    const isCurrentLevel =
-                      placementCompleted && lvl.id === estimatedLevel;
-                    return (
-                      <button
-                        key={lvl.id}
-                        type="button"
-                        onClick={() => onStartLevelDrill(lvl.id)}
-                        className={`numa-surface rounded-2xl p-3.5 text-left numa-press group ${
-                          isCurrentLevel
-                            ? '!border-[#2563EB]/45 dark:!border-[#60A5FA]/40'
-                            : ''
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`px-2 h-6 rounded-lg inline-flex items-center justify-center text-xs font-semibold font-num ${
-                                isCurrentLevel
-                                  ? 'bg-[#2563EB]/12 text-[#2563EB] dark:bg-[#3B82F6]/20 dark:text-[#60A5FA]'
-                                  : 'bg-[#F4F4F6] dark:bg-white/[0.06] text-[#09090B] dark:text-[#FAFAFA]'
-                              }`}
-                            >
-                              {lvl.id}
-                            </span>
-                            {isCurrentLevel && (
-                              <span className="text-[10px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
-                                当前
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {LEVEL_CATALOG.map((lvl) => {
+                      const isCurrentLevel =
+                        placementCompleted && lvl.id === estimatedLevel;
+                      return (
+                        <button
+                          key={lvl.id}
+                          type="button"
+                          onClick={() => onStartLevelDrill(lvl.id)}
+                          className={`numa-surface rounded-2xl p-3.5 text-left numa-press group ${
+                            isCurrentLevel
+                              ? '!border-[#2563EB]/45 dark:!border-[#60A5FA]/40'
+                              : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`px-2 h-6 rounded-lg inline-flex items-center justify-center text-xs font-semibold font-num ${
+                                  isCurrentLevel
+                                    ? 'bg-[#2563EB]/12 text-[#2563EB] dark:bg-[#3B82F6]/20 dark:text-[#60A5FA]'
+                                    : 'bg-[#F4F4F6] dark:bg-white/[0.06] text-[#09090B] dark:text-[#FAFAFA]'
+                                }`}
+                              >
+                                {lvl.id}
                               </span>
-                            )}
+                              {isCurrentLevel && (
+                                <span className="text-[10px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
+                                  当前
+                                </span>
+                              )}
+                            </div>
+                            <ChevronRight className="w-3.5 h-3.5 text-[#A1A1AA] group-hover:translate-x-0.5 transition-transform shrink-0" />
                           </div>
-                          <ChevronRight className="w-3.5 h-3.5 text-[#A1A1AA] group-hover:translate-x-0.5 transition-transform shrink-0" />
-                        </div>
 
-                        <div className="mt-2.5 text-[13px] font-semibold leading-snug text-[#09090B] dark:text-[#FAFAFA] truncate">
-                          {lvl.title}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
-                          {lvl.subtitle}
-                        </div>
-                      </button>
-                    );
-                  })}
+                          <div className="mt-2.5 text-[13px] font-semibold leading-snug text-[#09090B] dark:text-[#FAFAFA] truncate">
+                            {lvl.title}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[#71717A] dark:text-[#A1A1AA] truncate">
+                            {lvl.subtitle}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
                 </div>
-              </section>
+                <div className="flex-[1.15] min-h-4 shrink-0" aria-hidden="true" />
+              </>
             ),
           },
         ]}

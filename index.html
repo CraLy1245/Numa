@@ -9,7 +9,28 @@
     <meta property="og:description" content="极简个人口算速成训练应用，本地毫秒级高精度出题与多模型 AI 薄弱点诊断规划。" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#09090B" />
+    <script>
+      (function () {
+        try {
+          var pref = 'system';
+          var raw = window.localStorage && window.localStorage.getItem('numa_app_state_v1');
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            var t = parsed && parsed.settings && parsed.settings.theme;
+            if (t === 'light' || t === 'dark' || t === 'system') pref = t;
+          }
+          var systemDark =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = pref === 'system' ? systemDark : pref === 'dark';
+          document.documentElement.classList.toggle('dark', isDark);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', isDark ? '#000000' : '#F8F9FB');
+        } catch (e) {}
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />

@@ -54,7 +54,6 @@ interface StatsViewProps {
 
 type StatsSubTab = 'overview' | 'habits' | 'tags' | 'review';
 type FilterKey = 'weak' | LevelId;
-type ChartMode = 'accuracy' | 'latency';
 type ReviewSubTab = 'queue' | 'mistakes' | 'sessions';
 
 const STATS_PAGES: StatsSubTab[] = ['overview', 'habits', 'tags', 'review'];
@@ -71,7 +70,6 @@ export function StatsView({
   onLoadDemoData,
 }: StatsViewProps) {
   const [subTab, setSubTab] = useState<StatsSubTab>('overview');
-  const [chartMode, setChartMode] = useState<ChartMode>('accuracy');
   const [habitTab, setHabitTab] = useState<'insights' | 'errors'>('insights');
   const [reviewSubTab, setReviewSubTab] = useState<ReviewSubTab>(() =>
     reviewQueue.length > 0 ? 'queue' : 'sessions'
@@ -309,115 +307,121 @@ export function StatsView({
                   </div>
                 </section>
 
-                {/* Trend Chart Card (flex-1 fills remaining viewport height) */}
-                <section className="flex-1 min-h-[160px] flex flex-col numa-surface rounded-2xl numa-card-pad-sm space-y-2">
+                {/* Accuracy Trend Chart Card */}
+                <section className="flex-1 min-h-[136px] flex flex-col numa-surface rounded-2xl numa-card-pad-sm space-y-1.5">
                   <div className="shrink-0 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                        训练走势
-                      </h2>
-                      <p className="text-[10.5px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] truncate">
-                        共 {sessions.length} 次 · {totalQuestions} 题 ·{' '}
-                        {chartMode === 'accuracy' ? '正确率 (%)' : '耗时 (秒)'}
-                      </p>
-                    </div>
-
-                    <div className="w-[116px] shrink-0" data-no-swipe="true">
-                      <SegmentedPager
-                        size="sm"
-                        ariaLabel="切换走势图表指标"
-                        value={chartMode}
-                        onChange={setChartMode}
-                        items={[
-                          { id: 'accuracy', label: '正确率' },
-                          { id: 'latency', label: '耗时' },
-                        ]}
-                      />
-                    </div>
+                    <h2 className="text-[13px] font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                      正确率走势
+                    </h2>
+                    <span className="text-[10.5px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] shrink-0">
+                      共 {sessions.length} 次 · %
+                    </span>
                   </div>
 
-                  <div className="flex-1 min-h-[120px] w-full min-w-0" data-no-swipe="true">
-                    {chartMode === 'accuracy' ? (
-                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                        <AreaChart
-                          data={trends}
-                          margin={{ top: 8, right: 8, left: -24, bottom: 0 }}
-                        >
-                          <defs>
-                            <linearGradient id="numaAccGrad" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="5%" stopColor="#2563EB" stopOpacity={0.26} />
-                              <stop offset="95%" stopColor="#2563EB" stopOpacity={0} />
-                            </linearGradient>
-                          </defs>
-                          <CartesianGrid
-                            strokeDasharray="3 3"
-                            vertical={false}
-                            stroke={gridStroke}
-                          />
-                          <XAxis
-                            dataKey="label"
-                            tick={{ fontSize: 11, fill: tickColor }}
-                            axisLine={false}
-                            tickLine={false}
-                          />
-                          <YAxis
-                            domain={[0, 100]}
-                            tick={{ fontSize: 11, fill: tickColor }}
-                            axisLine={false}
-                            tickLine={false}
-                          />
-                          <Tooltip
-                            contentStyle={tooltipStyle}
-                            formatter={(val) => [`${val ?? 0}%`, '正确率']}
-                          />
-                          <Area
-                            type="monotone"
-                            dataKey="accuracyPct"
-                            stroke="#2563EB"
-                            strokeWidth={2}
-                            fill="url(#numaAccGrad)"
-                            animationDuration={260}
-                            animationEasing="ease-out"
-                          />
-                        </AreaChart>
-                      </ResponsiveContainer>
-                    ) : (
-                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                        <BarChart
-                          data={trends}
-                          margin={{ top: 8, right: 8, left: -24, bottom: 0 }}
-                        >
-                          <CartesianGrid
-                            strokeDasharray="3 3"
-                            vertical={false}
-                            stroke={gridStroke}
-                          />
-                          <XAxis
-                            dataKey="label"
-                            tick={{ fontSize: 11, fill: tickColor }}
-                            axisLine={false}
-                            tickLine={false}
-                          />
-                          <YAxis
-                            tick={{ fontSize: 11, fill: tickColor }}
-                            axisLine={false}
-                            tickLine={false}
-                          />
-                          <Tooltip
-                            contentStyle={tooltipStyle}
-                            formatter={(val) => [`${val ?? 0}s`, '单题均耗']}
-                          />
-                          <Bar
-                            dataKey="avgSec"
-                            fill={theme === 'dark' ? '#E4E4E7' : '#18181B'}
-                            radius={[6, 6, 0, 0]}
-                            maxBarSize={28}
-                            animationDuration={260}
-                            animationEasing="ease-out"
-                          />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    )}
+                  <div className="flex-1 min-h-[96px] w-full min-w-0" data-no-swipe="true">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                      <AreaChart
+                        data={trends}
+                        margin={{ top: 6, right: 8, left: -4, bottom: 0 }}
+                      >
+                        <defs>
+                          <linearGradient id="numaAccGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#2563EB" stopOpacity={0.26} />
+                            <stop offset="95%" stopColor="#2563EB" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          vertical={false}
+                          stroke={gridStroke}
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fontSize: 10.5, fill: tickColor }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          domain={[0, 100]}
+                          ticks={[0, 25, 50, 75, 100]}
+                          width={32}
+                          tick={{ fontSize: 10.5, fill: tickColor }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          contentStyle={tooltipStyle}
+                          formatter={(val) => [`${val ?? 0}%`, '正确率']}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="accuracyPct"
+                          stroke="#2563EB"
+                          strokeWidth={2}
+                          fill="url(#numaAccGrad)"
+                          animationDuration={260}
+                          animationEasing="ease-out"
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                </section>
+
+                {/* Latency Trend Chart Card */}
+                <section className="flex-1 min-h-[136px] flex flex-col numa-surface rounded-2xl numa-card-pad-sm space-y-1.5">
+                  <div className="shrink-0 flex items-center justify-between gap-2">
+                    <h2 className="text-[13px] font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                      单题耗时走势
+                    </h2>
+                    <span className="text-[10.5px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] shrink-0">
+                      共 {totalQuestions} 题 · 秒
+                    </span>
+                  </div>
+
+                  <div className="flex-1 min-h-[96px] w-full min-w-0" data-no-swipe="true">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                      <BarChart
+                        data={trends}
+                        margin={{ top: 6, right: 8, left: -4, bottom: 0 }}
+                      >
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          vertical={false}
+                          stroke={gridStroke}
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fontSize: 10.5, fill: tickColor }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          width={32}
+                          tickCount={4}
+                          tick={{ fontSize: 10.5, fill: tickColor }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          cursor={{
+                            fill:
+                              theme === 'dark'
+                                ? 'rgba(255,255,255,0.06)'
+                                : 'rgba(9,9,11,0.04)',
+                          }}
+                          contentStyle={tooltipStyle}
+                          formatter={(val) => [`${val ?? 0}s`, '单题均耗']}
+                        />
+                        <Bar
+                          dataKey="avgSec"
+                          fill={theme === 'dark' ? '#E4E4E7' : '#18181B'}
+                          radius={[6, 6, 0, 0]}
+                          maxBarSize={28}
+                          animationDuration={260}
+                          animationEasing="ease-out"
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
                   </div>
                 </section>
 

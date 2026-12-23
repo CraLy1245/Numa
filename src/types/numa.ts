@@ -274,8 +274,12 @@ export interface NetworkProxySettings {
   protocol: 'http' | 'socks';
 }
 
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export type ResolvedTheme = 'light' | 'dark';
+
 export interface AppSettings {
-  theme: 'light' | 'dark';
+  theme: ThemePreference;
   autoJudge: boolean;
   soundFeedback: boolean;
   defaultQuestionCount: number;
