@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
 import type {
+  AdaptivePreferences,
   AppSettings,
   CoachMessage,
   DiagnosisScope,
@@ -21,6 +22,7 @@ import {
   clearAllPersistedStorage,
   createBackupPayload,
   createInitialState,
+  DEFAULT_ADAPTIVE_PREFERENCES,
   DEFAULT_PLAN,
   getNextThemePreference,
   hasLocalStorageState,
@@ -32,6 +34,13 @@ import {
   saveActiveDrillDraft,
   saveNumaState,
 } from './engine/storage';
+import {
+  ADAPTIVE_PACE_CONFIG,
+  ADAPTIVE_SCOPE_META,
+  createAdaptiveSession,
+  finalizeAdaptiveProfile,
+  resolveAdaptiveProfile,
+} from './engine/adaptiveEngine';
 import {
   generateLevelSession,
   generatePlacementTest,
@@ -66,7 +75,11 @@ import {
 } from './engine/touchFeedback';
 import { BottomNav } from './components/BottomNav';
 import { CheckinView } from './components/CheckinView';
-import { DrillSession, type ActiveDrillConfig } from './components/DrillSession';
+import {
+  DrillSession,
+  type ActiveDrillConfig,
+  type SessionCompleteMeta,
+} from './components/DrillSession';
 import { TrainView } from './components/TrainView';
 import { PlanView } from './components/PlanView';
 import { StatsView } from './components/StatsView';
@@ -130,6 +143,14 @@ export default function App() {
         initialIndex: draft.index,
         initialRecords: draft.records,
         initialStartedAt: draft.startedAt,
+        ...(draft.mode === 'adaptive' && draft.adaptiveState
+          ? {
+              adaptive: {
+                initialState: draft.adaptiveState,
+                tagStats: computeTagStats(flattenAttempts(state.sessions)),
+              },
+            }
+          : {}),
       };
     }
     return null;
@@ -326,6 +347,21 @@ export default function App() {
     [state.sessions]
   );
 
+  const adaptivePreferences = useMemo(
+    () => state.settings.adaptivePreferences ?? DEFAULT_ADAPTIVE_PREFERENCES,
+    [state.settings.adaptivePreferences]
+  );
+
+  const adaptiveProfile = useMemo(
+    () =>
+      resolveAdaptiveProfile(
+        state.adaptiveProfile,
+        state.sessions,
+        state.estimatedLevel
+      ),
+    [state.adaptiveProfile, state.estimatedLevel, state.sessions]
+  );
+
   const weaknessWeights = useMemo(() => {
     if (tagStats.length === 0) return undefined;
     const weights: Partial<Record<TagId, number>> = {};
@@ -349,6 +385,22 @@ export default function App() {
     }));
   }, []);
 
+  const handleUpdateAdaptivePreferences = useCallback(
+    (patch: Partial<AdaptivePreferences>) => {
+      setState((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          adaptivePreferences: {
+            ...(prev.settings.adaptivePreferences ?? DEFAULT_ADAPTIVE_PREFERENCES),
+            ...patch,
+          },
+        },
+      }));
+    },
+    []
+  );
+
   const handleStartPlacement = useCallback(() => {
     setActiveDrill({
       mode: 'placement',
@@ -365,6 +417,29 @@ export default function App() {
       questions: generateWeightedSession(state.currentPlan.weights, count),
     });
   }, [state.currentPlan]);
+
+  const handleStartAdaptiveDrill = useCallback(() => {
+    const { state: initialState, firstQuestion } = createAdaptiveSession(
+      adaptiveProfile,
+      adaptivePreferences,
+      tagStats
+    );
+    const scopeMeta = ADAPTIVE_SCOPE_META[adaptivePreferences.scope];
+    const paceCfg = ADAPTIVE_PACE_CONFIG[adaptivePreferences.pace];
+    const modeTag =
+      adaptivePreferences.sessionLength === 'endless'
+        ? '无尽'
+        : `${adaptivePreferences.sessionLength}题`;
+    setActiveDrill({
+      mode: 'adaptive',
+      stageName: `心流自由练 · ${scopeMeta.shortLabel} · ${paceCfg.label}(${modeTag})`,
+      questions: [firstQuestion],
+      adaptive: {
+        initialState,
+        tagStats,
+      },
+    });
+  }, [adaptivePreferences, adaptiveProfile, tagStats]);
 
   const handleStartLevelDrill = useCallback(
     (level: LevelId) => {
@@ -416,6 +491,8 @@ export default function App() {
       handleStartPlacement();
     } else if (activeDrill.mode === 'plan') {
       handleStartPlanDrill();
+    } else if (activeDrill.mode === 'adaptive') {
+      handleStartAdaptiveDrill();
     } else if (activeDrill.mode === 'review') {
       handleStartReviewDrill();
     } else if (activeDrill.mode === 'level') {
@@ -429,6 +506,7 @@ export default function App() {
     }
   }, [
     activeDrill,
+    handleStartAdaptiveDrill,
     handleStartLevelDrill,
     handleStartPlacement,
     handleStartPlanDrill,
@@ -436,39 +514,64 @@ export default function App() {
     handleStartWeakTagsDrill,
   ]);
 
-  const handleSessionComplete = useCallback((session: SessionRecord) => {
-    setState((prev) => {
-      const nextSessions = [...prev.sessions, session];
-      // Eliminate any review items answered correctly during a review drill
-      let nextResolved = prev.resolvedReviewMap;
-      if (session.mode === 'review') {
-        nextResolved = { ...prev.resolvedReviewMap };
-        for (const rec of session.records) {
-          if (rec.isCorrect) {
-            nextResolved[rec.expression] = rec.timestamp;
+  const handleSessionComplete = useCallback(
+    (session: SessionRecord, meta?: SessionCompleteMeta) => {
+      setState((prev) => {
+        const nextSessions = [...prev.sessions, session];
+        // Eliminate any review items answered correctly during a review drill
+        let nextResolved = prev.resolvedReviewMap;
+        if (session.mode === 'review') {
+          nextResolved = { ...prev.resolvedReviewMap };
+          for (const rec of session.records) {
+            if (rec.isCorrect) {
+              nextResolved[rec.expression] = rec.timestamp;
+            }
           }
         }
-      }
 
-      if (session.mode === 'placement') {
-        const rec = computePlacementRecommendation(session.records);
+        if (session.mode === 'placement') {
+          const rec = computePlacementRecommendation(session.records);
+          return {
+            ...prev,
+            sessions: nextSessions,
+            resolvedReviewMap: nextResolved,
+            placementCompleted: true,
+            estimatedLevel: rec.estimatedLevel,
+            currentPlan:
+              prev.diagnoses.length === 0 ? rec.recommendedPlan : prev.currentPlan,
+          };
+        }
+
+        if (session.mode === 'adaptive' && session.adaptiveSummary) {
+          const baseProfile = resolveAdaptiveProfile(
+            prev.adaptiveProfile,
+            prev.sessions,
+            prev.estimatedLevel
+          );
+          const nextAdaptiveProfile = finalizeAdaptiveProfile(
+            baseProfile,
+            session.adaptiveSummary,
+            session.totalQuestions,
+            session.finishedAt,
+            meta?.adaptiveConqueredPeak
+          );
+          return {
+            ...prev,
+            sessions: nextSessions,
+            resolvedReviewMap: nextResolved,
+            adaptiveProfile: nextAdaptiveProfile,
+          };
+        }
+
         return {
           ...prev,
           sessions: nextSessions,
           resolvedReviewMap: nextResolved,
-          placementCompleted: true,
-          estimatedLevel: rec.estimatedLevel,
-          currentPlan:
-            prev.diagnoses.length === 0 ? rec.recommendedPlan : prev.currentPlan,
         };
-      }
-      return {
-        ...prev,
-        sessions: nextSessions,
-        resolvedReviewMap: nextResolved,
-      };
-    });
-  }, []);
+      });
+    },
+    []
+  );
 
   const handleCheckInDay = useCallback((dateKey: string, note?: string) => {
     setState((prev) => {
@@ -877,6 +980,7 @@ export default function App() {
       estimatedLevel: 'L1',
       resolvedReviewMap: {},
       checkins: {},
+      adaptiveProfile: undefined,
     }));
   }, []);
 
@@ -898,6 +1002,7 @@ export default function App() {
       ...demo,
       coachRecommendations: undefined,
       resolvedReviewMap: {},
+      adaptiveProfile: undefined,
     }));
   }, []);
 
@@ -1000,6 +1105,8 @@ export default function App() {
                   reviewQueue={reviewQueue}
                   tagStats={tagStats}
                   hasAnyHistory={state.sessions.length > 0}
+                  adaptiveProfile={adaptiveProfile}
+                  adaptivePreferences={adaptivePreferences}
                   onToggleTheme={() =>
                     updateSettings({
                       theme: getNextThemePreference(state.settings.theme),
@@ -1008,8 +1115,10 @@ export default function App() {
                   onSetQuestionCount={(defaultQuestionCount) =>
                     updateSettings({ defaultQuestionCount })
                   }
+                  onUpdateAdaptivePreferences={handleUpdateAdaptivePreferences}
                   onStartPlacement={handleStartPlacement}
                   onStartPlanDrill={handleStartPlanDrill}
+                  onStartAdaptiveDrill={handleStartAdaptiveDrill}
                   onStartReviewDrill={handleStartReviewDrill}
                   onStartLevelDrill={handleStartLevelDrill}
                   onStartTagDrill={(tag, count) =>

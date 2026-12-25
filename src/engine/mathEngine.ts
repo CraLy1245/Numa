@@ -51,11 +51,465 @@ function buildQuestion(
   };
 }
 
+function clamp01(val: number): number {
+  if (!Number.isFinite(val)) return 0.5;
+  return Math.max(0, Math.min(1, val));
+}
+
+function randIntBand(
+  min: number,
+  max: number,
+  t: number,
+  rng: Rng,
+  windowFraction = 0.48
+): number {
+  if (max <= min) return min;
+  const span = max - min;
+  const halfWin = Math.max(0.5, span * windowFraction * 0.5);
+  const center = min + span * clamp01(t);
+  const lo = Math.max(min, Math.floor(center - halfWin));
+  const hi = Math.min(max, Math.ceil(center + halfWin));
+  return randInt(lo, hi, rng);
+}
+
+function pickBand<T>(
+  items: readonly T[],
+  t: number,
+  rng: Rng,
+  windowFraction = 0.45
+): T {
+  if (items.length <= 1) return items[0];
+  const idx = randIntBand(0, items.length - 1, t, rng, windowFraction);
+  return items[idx];
+}
+
+const ADD_20_CARRY_PAIRS: readonly [number, number][] = (() => {
+  const pairs: [number, number][] = [];
+  for (let a = 3; a <= 9; a += 1) {
+    for (let b = Math.max(2, 11 - a); b <= 9; b += 1) {
+      pairs.push([a, b]);
+    }
+  }
+  return pairs.sort(
+    (x, y) =>
+      x[0] + x[1] + Math.min(x[0], x[1]) * 0.25 -
+      (y[0] + y[1] + Math.min(y[0], y[1]) * 0.25)
+  );
+})();
+
+const SUB_20_BORROW_PAIRS: readonly [number, number][] = (() => {
+  const pairs: [number, number][] = [];
+  for (let onesA = 1; onesA <= 8; onesA += 1) {
+    const a = 10 + onesA;
+    for (let b = onesA + 1; b <= 9; b += 1) {
+      pairs.push([a, b]);
+    }
+  }
+  return pairs.sort(
+    (x, y) => x[1] * 10 + (20 - x[0]) - (y[1] * 10 + (20 - y[0]))
+  );
+})();
+
+const MUL_DIV_TABLE_PAIRS: readonly [number, number][] = (() => {
+  const pairs: [number, number][] = [];
+  for (let a = 2; a <= 9; a += 1) {
+    for (let b = 2; b <= 9; b += 1) {
+      pairs.push([a, b]);
+    }
+  }
+  const score = (a: number, b: number) =>
+    (a === 2 || b === 2 || a === 5 || b === 5 ? -8 : 0) +
+    a +
+    b +
+    (a >= 6 && b >= 6 ? 6 : 0);
+  return pairs.sort((x, y) => score(x[0], x[1]) - score(y[0], y[1]));
+})();
+
+const DEC_DIV_ORDERED_DIVISORS: readonly string[] = [
+  '0.5',
+  '0.2',
+  '2',
+  '4',
+  '5',
+  '0.4',
+  '3',
+  '6',
+  '8',
+  '0.6',
+  '0.8',
+  '0.3',
+  '0.9',
+  '7',
+  '9',
+  '1.2',
+  '1.5',
+  '2.5',
+  '0.7',
+];
+
+function generateQuestionByTagWithIntensity(
+  tag: TagId,
+  rng: Rng,
+  rawIntensity: number
+): Question {
+  const t = clamp01(rawIntensity);
+  switch (tag) {
+    // ────────── L1: 20以内整数加减 ──────────
+    case 'add_20_no_carry': {
+      if (rng() < 0.72 - t * 0.55) {
+        const a = randIntBand(2, 6, t, rng);
+        const b = randIntBand(1, 9 - a, t, rng);
+        return buildQuestion(`${a} + ${b}`, new Decimal(a).plus(b), tag, ['add', 'no_carry']);
+      }
+      const onesA = randIntBand(0, 7, t, rng);
+      const a = 10 + onesA;
+      const b = randIntBand(1, 9 - onesA, t, rng);
+      return buildQuestion(`${a} + ${b}`, new Decimal(a).plus(b), tag, ['add', 'no_carry']);
+    }
+
+    case 'add_20_carry': {
+      const [a, b] = pickBand(ADD_20_CARRY_PAIRS, t, rng);
+      return buildQuestion(`${a} + ${b}`, new Decimal(a).plus(b), tag, ['add', 'carry']);
+    }
+
+    case 'sub_20_no_borrow': {
+      if (rng() < 0.7 - t * 0.55) {
+        const a = randIntBand(4, 9, t, rng);
+        const b = randIntBand(1, a - 1, t, rng);
+        return buildQuestion(`${a} - ${b}`, new Decimal(a).minus(b), tag, ['sub', 'no_borrow']);
+      }
+      const onesA = randIntBand(2, 9, t, rng);
+      const a = 10 + onesA;
+      const b = randIntBand(1, onesA, t, rng);
+      return buildQuestion(`${a} - ${b}`, new Decimal(a).minus(b), tag, ['sub', 'no_borrow']);
+    }
+
+    case 'sub_20_borrow': {
+      const [a, b] = pickBand(SUB_20_BORROW_PAIRS, t, rng);
+      return buildQuestion(`${a} - ${b}`, new Decimal(a).minus(b), tag, ['sub', 'borrow']);
+    }
+
+    // ────────── L2: 100以内整数加减 ──────────
+    case 'add_100_no_carry': {
+      const tensA = randIntBand(1, 7, t, rng);
+      const onesA = randIntBand(1, 8, t, rng);
+      const tensB = randIntBand(1, 9 - tensA, t, rng);
+      const onesB = randIntBand(1, 9 - onesA, t, rng);
+      const a = tensA * 10 + onesA;
+      const b = tensB * 10 + onesB;
+      return buildQuestion(`${a} + ${b}`, new Decimal(a).plus(b), tag, ['add', '2digit', 'no_carry']);
+    }
+
+    case 'add_100_carry': {
+      const tensA = randIntBand(1, 7, t, rng);
+      const onesA = randIntBand(2, 9, t, rng);
+      const maxTensB = Math.max(1, 8 - tensA);
+      const tensB = randIntBand(1, maxTensB, t, rng);
+      const onesB = randIntBand(10 - onesA, 9, t, rng);
+      const a = tensA * 10 + onesA;
+      const b = tensB * 10 + onesB;
+      return buildQuestion(`${a} + ${b}`, new Decimal(a).plus(b), tag, ['add', '2digit', 'carry']);
+    }
+
+    case 'sub_100_no_borrow': {
+      const tensA = randIntBand(3, 9, t, rng);
+      const onesA = randIntBand(2, 9, t, rng);
+      const tensB = randIntBand(1, tensA - 1, t, rng);
+      const onesB = randIntBand(1, onesA, t, rng);
+      const a = tensA * 10 + onesA;
+      const b = tensB * 10 + onesB;
+      return buildQuestion(`${a} - ${b}`, new Decimal(a).minus(b), tag, ['sub', '2digit', 'no_borrow']);
+    }
+
+    case 'sub_100_borrow': {
+      const tensA = randIntBand(3, 9, t, rng);
+      const onesA = randIntBand(0, 8, 1 - t, rng);
+      const tensB = randIntBand(1, tensA - 1, t, rng);
+      const onesB = randIntBand(onesA + 1, 9, t, rng);
+      const a = tensA * 10 + onesA;
+      const b = tensB * 10 + onesB;
+      return buildQuestion(`${a} - ${b}`, new Decimal(a).minus(b), tag, ['sub', '2digit', 'borrow']);
+    }
+
+    // ────────── L3: 表内乘除与整十乘除 ──────────
+    case 'mul_table': {
+      const [a, b] = pickBand(MUL_DIV_TABLE_PAIRS, t, rng);
+      return buildQuestion(`${a} × ${b}`, new Decimal(a).mul(b), tag, ['mul']);
+    }
+
+    case 'div_table': {
+      const [divisor, quotient] = pickBand(MUL_DIV_TABLE_PAIRS, t, rng);
+      const dividend = divisor * quotient;
+      return buildQuestion(`${dividend} ÷ ${divisor}`, new Decimal(quotient), tag, ['div']);
+    }
+
+    case 'mul_tens': {
+      if (rng() < 0.85 - t * 0.45) {
+        const a = randIntBand(2, 9, t, rng) * 10;
+        const b = randIntBand(2, 9, t, rng);
+        return buildQuestion(`${a} × ${b}`, new Decimal(a).mul(b), tag, ['mul', 'tens']);
+      }
+      const a = randIntBand(2, 9, t, rng) * 10;
+      const b = randIntBand(2, 9, t, rng) * 10;
+      return buildQuestion(`${a} × ${b}`, new Decimal(a).mul(b), tag, ['mul', 'tens']);
+    }
+
+    case 'div_tens': {
+      if (rng() < 0.78 - t * 0.35) {
+        const divisor = randIntBand(2, 9, t, rng);
+        const quotient = randIntBand(2, 9, t, rng) * 10;
+        const dividend = divisor * quotient;
+        return buildQuestion(`${dividend} ÷ ${divisor}`, new Decimal(quotient), tag, ['div', 'tens']);
+      }
+      const divisor = randIntBand(2, 9, t, rng) * 10;
+      const quotient = randIntBand(2, 9, t, rng);
+      const dividend = divisor * quotient;
+      return buildQuestion(`${dividend} ÷ ${divisor}`, new Decimal(quotient), tag, ['div', 'tens']);
+    }
+
+    // ────────── L4: 多位数乘除与三位加减 ──────────
+    case 'mul_2x1': {
+      const a = randIntBand(12, 98, t, rng);
+      const b = pickBand([2, 3, 4, 5, 6, 7, 8, 9], t, rng);
+      return buildQuestion(`${a} × ${b}`, new Decimal(a).mul(b), tag, ['mul', 'multi_digit']);
+    }
+
+    case 'add_sub_3digit': {
+      if (rng() < 0.5) {
+        const a = randIntBand(125, 689, t, rng);
+        const b = randIntBand(114, 398, t, rng);
+        return buildQuestion(`${a} + ${b}`, new Decimal(a).plus(b), tag, ['add', '3digit']);
+      }
+      const a = randIntBand(320, 985, t, rng);
+      const maxB = Math.max(118, a - 45);
+      const b = randIntBand(118, maxB, t, rng);
+      return buildQuestion(`${a} - ${b}`, new Decimal(a).minus(b), tag, ['sub', '3digit']);
+    }
+
+    case 'mul_2x2': {
+      if (t < 0.35) {
+        const a = randIntBand(12, 34, t / 0.35, rng, 0.7);
+        const b = pickBand([11, 12, 15, 20, 25, 13, 14], t / 0.35, rng, 0.65);
+        return buildQuestion(`${a} × ${b}`, new Decimal(a).mul(b), tag, ['mul', 'multi_digit']);
+      }
+      const a = randIntBand(14, 65, t, rng);
+      let b = randIntBand(11, 48, t, rng);
+      if (t > 0.7 && b % 10 === 0 && b < 48) b += 3;
+      return buildQuestion(`${a} × ${b}`, new Decimal(a).mul(b), tag, ['mul', 'multi_digit']);
+    }
+
+    case 'div_multi': {
+      const divisor = randIntBand(3, 9, t, rng);
+      const quotient = randIntBand(12, 85, t, rng);
+      const dividend = divisor * quotient;
+      return buildQuestion(`${dividend} ÷ ${divisor}`, new Decimal(quotient), tag, ['div', 'multi_digit']);
+    }
+
+    // ────────── L5: 小数基本运算 (decimal.js 100% 精确) ──────────
+    case 'dec_add_sub_1dp': {
+      const aTenths = randIntBand(12, 95, t, rng);
+      const bTenths = randIntBand(11, 88, t, rng);
+      const a = new Decimal(aTenths).div(10);
+      const b = new Decimal(bTenths).div(10);
+      if (rng() < 0.5) {
+        return buildQuestion(
+          `${a.toFixed(1)} + ${b.toFixed(1)}`,
+          a.plus(b),
+          tag,
+          ['add', 'decimal_1dp']
+        );
+      }
+      const hi = a.greaterThanOrEqualTo(b) ? a : b;
+      const lo = a.greaterThanOrEqualTo(b) ? b : a;
+      const adjustedHi = hi.equals(lo) ? hi.plus(new Decimal('0.7')) : hi;
+      return buildQuestion(
+        `${adjustedHi.toFixed(1)} - ${lo.toFixed(1)}`,
+        adjustedHi.minus(lo),
+        tag,
+        ['sub', 'decimal_1dp']
+      );
+    }
+
+    case 'dec_mul_int': {
+      const decTenths = randIntBand(11, 85, t, rng);
+      const a = new Decimal(decTenths).div(10);
+      const safeA = decTenths % 10 === 0 ? a.plus(new Decimal('0.3')) : a;
+      const b = pickBand([2, 3, 4, 5, 6, 7, 8, 9], t, rng);
+      return buildQuestion(
+        `${safeA.toFixed(1)} × ${b}`,
+        safeA.mul(b),
+        tag,
+        ['mul', 'decimal_int']
+      );
+    }
+
+    case 'dec_mul_dec_1dp': {
+      let aTenths = randIntBand(2, 48, t, rng);
+      let bTenths = randIntBand(2, 25, t, rng);
+      if (aTenths % 10 === 0) aTenths += 3;
+      if (bTenths % 10 === 0) bTenths += 4;
+      const a = new Decimal(aTenths).div(10);
+      const b = new Decimal(bTenths).div(10);
+      return buildQuestion(
+        `${a.toFixed(1)} × ${b.toFixed(1)}`,
+        a.mul(b),
+        tag,
+        ['mul', 'decimal_1dp']
+      );
+    }
+
+    case 'dec_div_exact': {
+      let qTenths = randIntBand(3, 85, t, rng);
+      if (qTenths % 10 === 0) qTenths += 4;
+      const quotient = new Decimal(qTenths).div(10);
+      const divisor = new Decimal(pickBand(DEC_DIV_ORDERED_DIVISORS, t, rng));
+      const dividend = quotient.mul(divisor);
+      return buildQuestion(
+        `${formatDecimalExact(dividend)} ÷ ${formatDecimalExact(divisor)}`,
+        quotient,
+        tag,
+        ['div', 'decimal_exact']
+      );
+    }
+
+    // ────────── L6: 整数与小数综合混算 ──────────
+    case 'mixed_int_dec_add_sub': {
+      const intVal = new Decimal(randIntBand(6, 45, t, rng));
+      let decVal: Decimal;
+      if (t < 0.35 && rng() < 0.7) {
+        const easyFrac = pickOne(['0.25', '0.5', '0.75', '0.2', '0.4', '0.6', '0.8'], rng);
+        decVal = new Decimal(randIntBand(0, 4, t / 0.35, rng, 0.75)).plus(easyFrac);
+      } else {
+        const decHundredths = randIntBand(15, 985, t, rng);
+        decVal = new Decimal(decHundredths).div(100);
+      }
+      const safeDec = decVal.isInteger() ? decVal.plus(new Decimal('0.25')) : decVal;
+      if (rng() < 0.5) {
+        return buildQuestion(
+          `${intVal.toFixed(0)} + ${formatDecimalExact(safeDec)}`,
+          intVal.plus(safeDec),
+          tag,
+          ['add', 'mixed']
+        );
+      }
+      const safeInt = intVal.lessThanOrEqualTo(safeDec)
+        ? safeDec.ceil().plus(randInt(3, 15, rng))
+        : intVal;
+      return buildQuestion(
+        `${safeInt.toFixed(0)} - ${formatDecimalExact(safeDec)}`,
+        safeInt.minus(safeDec),
+        tag,
+        ['sub', 'mixed']
+      );
+    }
+
+    case 'mixed_int_dec_mul_div': {
+      const pattern = t < 0.3 ? (rng() < 0.65 ? 0 : 1) : randInt(0, 2, rng);
+      if (pattern === 0) {
+        const factors = ['0.5', '0.2', '0.25', '2.5', '0.4', '1.5', '0.8', '1.2'];
+        const d = new Decimal(pickBand(factors, t, rng));
+        const intVal = new Decimal(randIntBand(4, 36, t, rng));
+        return buildQuestion(
+          `${intVal.toFixed(0)} × ${formatDecimalExact(d)}`,
+          intVal.mul(d),
+          tag,
+          ['mul', 'mixed']
+        );
+      }
+      if (pattern === 1) {
+        const divisors = ['0.5', '0.2', '0.25', '0.4', '2.5', '0.8', '1.5'];
+        const d = new Decimal(pickBand(divisors, t, rng));
+        if (d.equals('1.5')) {
+          const mult3 = new Decimal(randIntBand(2, 16, t, rng) * 3);
+          return buildQuestion(
+            `${mult3.toFixed(0)} ÷ 1.5`,
+            mult3.div(d),
+            tag,
+            ['div', 'mixed']
+          );
+        }
+        const dividend = new Decimal(randIntBand(3, 35, t, rng));
+        return buildQuestion(
+          `${dividend.toFixed(0)} ÷ ${formatDecimalExact(d)}`,
+          dividend.div(d),
+          tag,
+          ['div', 'mixed']
+        );
+      }
+      const d = new Decimal(
+        pickBand(['0.5', '2.5', '1.5', '0.4', '0.8', '1.2'], t, rng)
+      );
+      const intVal = new Decimal(randIntBand(12, 35, t, rng));
+      return buildQuestion(
+        `${formatDecimalExact(d)} × ${intVal.toFixed(0)}`,
+        d.mul(intVal),
+        tag,
+        ['mul', 'mixed']
+      );
+    }
+
+    case 'mixed_two_step': {
+      let pattern: number;
+      if (t < 0.35) {
+        pattern = rng() < 0.75 ? 0 : 1;
+      } else if (t < 0.7) {
+        pattern = pickOne([0, 1, 2], rng);
+      } else {
+        pattern = rng() < 0.6 ? 2 : 1;
+      }
+      if (pattern === 0) {
+        const a = new Decimal(
+          pickBand(['0.5', '1.5', '2.5', '1.2', '2.4', '3.5'], t, rng)
+        );
+        const b = new Decimal(randIntBand(2, 8, t, rng));
+        const c = new Decimal(randIntBand(11, 89, t, rng)).div(10);
+        return buildQuestion(
+          `${formatDecimalExact(a)} × ${b.toFixed(0)} + ${formatDecimalExact(c)}`,
+          a.mul(b).plus(c),
+          tag,
+          ['two_step', 'mixed']
+        );
+      }
+      if (pattern === 1) {
+        const a = new Decimal(
+          pickBand(['0.5', '1.5', '2.5', '1.2', '3.2'], t, rng)
+        );
+        const b = new Decimal(randIntBand(2, 6, t, rng));
+        const prod = a.mul(b);
+        const start = prod.ceil().plus(randIntBand(4, 20, t, rng));
+        return buildQuestion(
+          `${start.toFixed(0)} - ${formatDecimalExact(a)} × ${b.toFixed(0)}`,
+          start.minus(prod),
+          tag,
+          ['two_step', 'mixed']
+        );
+      }
+      const a = new Decimal(randIntBand(12, 68, t, rng)).div(10);
+      const b = new Decimal(randIntBand(12, 58, t, rng)).div(10);
+      const c = new Decimal(randIntBand(2, 6, t, rng));
+      return buildQuestion(
+        `(${formatDecimalExact(a)} + ${formatDecimalExact(b)}) × ${c.toFixed(0)}`,
+        a.plus(b).mul(c),
+        tag,
+        ['two_step', 'mixed', 'parentheses']
+      );
+    }
+  }
+}
+
 /**
  * Generate a single exact arithmetic question for any of the 23 L1-L6 tags.
  * All decimal computations use decimal.js for 100% exactness.
+ * When `intensity` (0..1) is omitted, preserves the exact default random distribution.
  */
-export function generateQuestionByTag(tag: TagId, rng: Rng = Math.random): Question {
+export function generateQuestionByTag(
+  tag: TagId,
+  rng: Rng = Math.random,
+  intensity?: number
+): Question {
+  if (typeof intensity === 'number' && Number.isFinite(intensity)) {
+    return generateQuestionByTagWithIntensity(tag, rng, intensity);
+  }
   switch (tag) {
     // ────────── L1: 20以内整数加减 ──────────
     case 'add_20_no_carry': {

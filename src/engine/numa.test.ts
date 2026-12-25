@@ -77,6 +77,7 @@ import {
   buildSampleDemoData,
   createBackupPayload,
   createInitialState,
+  DEFAULT_ADAPTIVE_PREFERENCES,
   DEFAULT_PLAN,
   getNextThemePreference,
   loadActiveDrillDraft,
@@ -84,9 +85,23 @@ import {
   normalizeLoadedState,
   parseBackupPayload,
   resolveTheme,
+  sanitizeAdaptivePreferences,
+  sanitizeAdaptiveProfile,
   sanitizeTheme,
   saveActiveDrillDraft,
 } from './storage';
+import {
+  buildAdaptiveSessionSummary,
+  createAdaptiveSession,
+  evaluateAdaptiveAttempt,
+  finalizeAdaptiveProfile,
+  getAdaptiveExpectedMs,
+  getScopeAllowedTags,
+  resolveAdaptiveProfile,
+  stepAdaptiveSession,
+  TAG_DIFFICULTY_PROFILES,
+} from './adaptiveEngine';
+import type { AttemptRecord, Question, SessionRecord } from '../types/numa';
 
 /**
  * Safe expression evaluator for verifying local math engine answers independently using Decimal.js.
@@ -1804,4 +1819,441 @@ test('synthesizeFeedbackSamples produces calibrated bounded waveforms and audio/
   for (const h of ['selection', 'light', 'medium', 'success', 'error'] as const) {
     assert.doesNotThrow(() => triggerHaptic(h));
   }
+});
+
+function makeSimAttempt(
+  q: Question,
+  idx: number,
+  isCorrect: boolean,
+  durationMs: number,
+  opts?: {
+    backspaceCount?: number;
+    clearCount?: number;
+    selfCorrected?: boolean;
+    errorPattern?: AttemptRecord['errorPattern'];
+  }
+): AttemptRecord {
+  return {
+    id: `sim_att_${idx}`,
+    sessionId: 'sim_sess',
+    timestamp: 1700000000000 + idx * 4000,
+    expression: q.expression,
+    userInput: isCorrect ? q.answer : '0',
+    correctAnswer: q.answer,
+    isCorrect,
+    durationMs,
+    level: q.level,
+    primaryTag: q.primaryTag,
+    tags: q.tags,
+    backspaceCount: opts?.backspaceCount ?? 0,
+    clearCount: opts?.clearCount ?? 0,
+    selfCorrected: opts?.selfCorrected ?? false,
+    errorPattern: isCorrect ? undefined : opts?.errorPattern ?? 'other_calc_error',
+    difficulty: q.difficulty,
+    intensity: q.intensity,
+    adaptivePhase: q.adaptivePhase,
+  };
+}
+
+test('all 23 tags preserve exact decimal arithmetic, Unicode operators, and carry/borrow invariants across intensities 0, 0.5, 1.0', () => {
+  const rng = makeSeededRng(2026);
+  for (const intensity of [0, 0.5, 1.0]) {
+    for (const tag of ALL_TAG_IDS) {
+      for (let i = 0; i < 30; i += 1) {
+        const q = generateQuestionByTag(tag, rng, intensity);
+        assert.ok(!q.expression.includes('*') && !q.expression.includes('/'));
+        const expected = evalExpressionExact(q.expression);
+        assert.equal(
+          q.answer,
+          formatDecimalExact(expected),
+          `tag=${tag} intensity=${intensity} expr="${q.expression}" got=${q.answer}`
+        );
+        assert.ok(expected.greaterThanOrEqualTo(0));
+        if (tag === 'add_20_no_carry') {
+          const [a, b] = q.expression.split(' + ').map(Number);
+          assert.ok((a % 10) + (b % 10) < 10);
+        } else if (tag === 'add_20_carry') {
+          const [a, b] = q.expression.split(' + ').map(Number);
+          assert.ok((a % 10) + (b % 10) >= 10);
+        } else if (tag === 'sub_20_no_borrow') {
+          const [a, b] = q.expression.split(' - ').map(Number);
+          assert.ok(a >= b && (a % 10) >= b);
+        } else if (tag === 'sub_20_borrow') {
+          const [a, b] = q.expression.split(' - ').map(Number);
+          assert.ok(a % 10 < b);
+        } else if (tag === 'add_100_no_carry') {
+          const [a, b] = q.expression.split(' + ').map(Number);
+          assert.ok((a % 10) + (b % 10) < 10 && a + b <= 99);
+        } else if (tag === 'add_100_carry') {
+          const [a, b] = q.expression.split(' + ').map(Number);
+          assert.ok((a % 10) + (b % 10) >= 10 && a + b <= 99);
+        } else if (tag === 'sub_100_no_borrow') {
+          const [a, b] = q.expression.split(' - ').map(Number);
+          assert.ok(a > b && (a % 10) >= (b % 10));
+        } else if (tag === 'sub_100_borrow') {
+          const [a, b] = q.expression.split(' - ').map(Number);
+          assert.ok(a > b && (a % 10) < (b % 10));
+        } else if (tag === 'dec_div_exact') {
+          const [dividendStr, divisorStr] = q.expression.split(' ÷ ');
+          assert.equal(formatDecimalExact(new Decimal(q.answer).mul(divisorStr)), dividendStr);
+          const frac = q.answer.split('.')[1] ?? '';
+          assert.ok(frac.length <= 2);
+        }
+      }
+    }
+  }
+});
+
+test('generateQuestionByTag stays deterministic and omits difficulty when intensity is undefined', () => {
+  const r1 = makeSeededRng(31415);
+  const r2 = makeSeededRng(31415);
+  for (const tag of ALL_TAG_IDS) {
+    const q1 = generateQuestionByTag(tag, r1);
+    const q2 = generateQuestionByTag(tag, r2, undefined);
+    assert.equal(q1.expression, q2.expression);
+    assert.equal(q1.answer, q2.answer);
+    assert.equal(q1.difficulty, undefined);
+    assert.equal(q1.intensity, undefined);
+  }
+});
+
+test('adaptive profile cold start, sanitization, draft recovery, and backup round-trip work safely', () => {
+  // Cold start from empty history
+  const emptyProfile = resolveAdaptiveProfile(undefined, [], 'L3');
+  assert.equal(emptyProfile.skillRating, 36);
+  assert.equal(emptyProfile.peakRating, 36);
+  assert.equal(emptyProfile.uncertainty, 14);
+  assert.equal(emptyProfile.totalQuestions, 0);
+
+  // Cold start from existing L4/L5 sessions
+  const histSession: SessionRecord = {
+    id: 'hist_1',
+    mode: 'level',
+    stageName: 'L4',
+    startedAt: 1700000000000,
+    finishedAt: 1700000060000,
+    totalQuestions: 6,
+    correctCount: 6,
+    accuracy: 1,
+    avgMs: 2500,
+    records: Array.from({ length: 6 }, (_, i) => ({
+      id: `h_${i}`,
+      sessionId: 'hist_1',
+      timestamp: 1700000000000 + i * 2500,
+      expression: '23 × 4',
+      userInput: '92',
+      correctAnswer: '92',
+      isCorrect: true,
+      durationMs: 2500,
+      level: 'L4' as const,
+      primaryTag: 'mul_2x1' as const,
+      tags: ['mul_2x1', 'integer', 'L4'],
+    })),
+  };
+  const inferred = resolveAdaptiveProfile(undefined, [histSession], 'L3');
+  assert.ok(inferred.skillRating > 42, `Expected inferred anchor > 42, got ${inferred.skillRating}`);
+
+  // Sanitization guards
+  assert.deepEqual(sanitizeAdaptivePreferences({ scope: 'bad', pace: 'x', sessionLength: 99 }), DEFAULT_ADAPTIVE_PREFERENCES);
+  assert.equal(sanitizeAdaptiveProfile({ skillRating: NaN, peakRating: 40 }), undefined);
+  const clamped = sanitizeAdaptiveProfile({ skillRating: 120, peakRating: 10, uncertainty: 99, totalQuestions: 12.4, sessionCount: 2.9 });
+  assert.ok(clamped);
+  assert.equal(clamped.skillRating, 100);
+  assert.equal(clamped.peakRating, 100);
+  assert.equal(clamped.uncertainty, 16);
+  assert.equal(clamped.totalQuestions, 12);
+  assert.equal(clamped.sessionCount, 3);
+
+  // Storage + backup round-trip (plus legacy backup missing adaptive fields)
+  const mem = new Map<string, string>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => { mem.set(k, v); },
+      removeItem: (k: string) => { mem.delete(k); },
+    },
+  };
+  try {
+    const baseState = createInitialState();
+    baseState.settings.adaptivePreferences = {
+      scope: 'integer',
+      pace: 'ambitious',
+      sessionLength: 20,
+    };
+    baseState.adaptiveProfile = {
+      skillRating: 48.5,
+      uncertainty: 7.2,
+      peakRating: 55.0,
+      totalQuestions: 45,
+      sessionCount: 3,
+      updatedAt: 1700000100000,
+    };
+
+    const backup = createBackupPayload(baseState, false);
+    const restored = parseBackupPayload(JSON.stringify(backup), createInitialState());
+    assert.deepEqual(restored.settings.adaptivePreferences, baseState.settings.adaptivePreferences);
+    assert.deepEqual(restored.adaptiveProfile, baseState.adaptiveProfile);
+
+    // Legacy backup without adaptive fields should fall back gracefully
+    const legacy = JSON.parse(JSON.stringify(backup));
+    delete legacy.data.adaptiveProfile;
+    delete legacy.data.settings.adaptivePreferences;
+    const legacyRestored = parseBackupPayload(JSON.stringify(legacy), createInitialState());
+    assert.deepEqual(legacyRestored.settings.adaptivePreferences, DEFAULT_ADAPTIVE_PREFERENCES);
+    assert.equal(legacyRestored.adaptiveProfile, undefined);
+
+    // ActiveDrillDraft with adaptiveState round-trip
+    const init = createAdaptiveSession(
+      baseState.adaptiveProfile,
+      baseState.settings.adaptivePreferences,
+      [],
+      makeSeededRng(11)
+    );
+    saveActiveDrillDraft({
+      mode: 'adaptive',
+      stageName: '心流自由练',
+      questions: [init.firstQuestion],
+      index: 0,
+      records: [],
+      startedAt: Date.now(),
+      savedAt: Date.now(),
+      adaptiveState: init.state,
+    });
+    const draft = loadActiveDrillDraft();
+    assert.ok(draft && draft.mode === 'adaptive' && draft.adaptiveState);
+    assert.equal(draft.adaptiveState.skillRating, init.state.skillRating);
+    assert.equal(draft.adaptiveState.phase, 'warmup');
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test('adaptive simulation 1: strong user in endless mode climbs to new highs via wave challenge-breather cycles', () => {
+  const rng = makeSeededRng(505);
+  const startProfile = resolveAdaptiveProfile(undefined, [], 'L2'); // D28
+  let { state, firstQuestion } = createAdaptiveSession(
+    startProfile,
+    { scope: 'all', pace: 'balanced', sessionLength: 'endless' },
+    [],
+    rng
+  );
+  let q: Question | null = firstQuestion;
+  const phases: string[] = [];
+  const tags: string[] = [];
+  let breatherAfterChallenge = 0;
+  let maxAnsweredD = 0;
+
+  for (let i = 0; i < 40 && q; i += 1) {
+    phases.push(q.adaptivePhase ?? state.phase);
+    tags.push(q.primaryTag);
+    if (i > 0 && tags[i] === tags[i - 1]) {
+      assert.fail(`Consecutive duplicate tag at ${i}: ${tags[i]}`);
+    }
+    maxAnsweredD = Math.max(maxAnsweredD, q.difficulty ?? state.currentTargetD);
+    const fastMs = Math.round(getAdaptiveExpectedMs(q.primaryTag, q.intensity ?? 0.5) * 0.55);
+    const attempt = makeSimAttempt(q, i, true, fastMs);
+    const step = stepAdaptiveSession(state, attempt, [], rng);
+    if (i > 0 && phases[i - 1] === 'challenge' && step.nextQuestion?.adaptivePhase === 'breather') {
+      breatherAfterChallenge += 1;
+    }
+    state = step.nextState;
+    q = step.nextQuestion;
+  }
+
+  const summary = buildAdaptiveSessionSummary(state);
+  assert.equal(
+    summary.peakDifficulty,
+    Number(maxAnsweredD.toFixed(1)),
+    `peakDifficulty (${summary.peakDifficulty}) must match max answered difficulty (${maxAnsweredD}), ignoring unanswered nextQuestion`
+  );
+  const finalProfile = finalizeAdaptiveProfile(
+    startProfile,
+    summary,
+    40,
+    1700000999000,
+    state.sessionConqueredPeak
+  );
+  assert.ok(summary.endRating > summary.startRating + 20, `Expected strong climb, got ${summary.startRating} -> ${summary.endRating}`);
+  assert.equal(summary.newHighReached, true);
+  assert.ok(finalProfile.peakRating > startProfile.peakRating + 20);
+  assert.ok(summary.challengeCount >= 4, `Expected multiple challenge probes, got ${summary.challengeCount}`);
+  assert.ok(phases.includes('breather'), 'Expected mandatory breather phases even on breezy streak');
+  assert.ok(breatherAfterChallenge >= 1 || phases.filter((p) => p === 'breather').length >= 3);
+});
+
+test('adaptive simulation 2: struggling novice enters recovery and eases difficulty without punitive challenge spikes', () => {
+  const rng = makeSeededRng(606);
+  const startProfile = resolveAdaptiveProfile(undefined, [], 'L4'); // D54
+  let { state, firstQuestion } = createAdaptiveSession(
+    startProfile,
+    { scope: 'all', pace: 'balanced', sessionLength: 'endless' },
+    [],
+    rng
+  );
+  let q: Question | null = firstQuestion;
+  const difficulties: number[] = [];
+
+  for (let i = 0; i < 30 && q; i += 1) {
+    difficulties.push(q.difficulty ?? state.currentTargetD);
+    const slowMs = Math.round(getAdaptiveExpectedMs(q.primaryTag, q.intensity ?? 0.5) * 1.9);
+    const attempt = makeSimAttempt(q, i, false, slowMs);
+    const step = stepAdaptiveSession(state, attempt, [], rng);
+    state = step.nextState;
+    q = step.nextQuestion;
+  }
+
+  const summary = buildAdaptiveSessionSummary(state);
+  assert.ok(summary.recoveryCount >= 1, 'Struggling novice must enter recovery');
+  assert.equal(summary.challengeCount, 0, 'Struggling novice must not get challenge spikes');
+  assert.ok(difficulties[difficulties.length - 1] < difficulties[0] - 20, `Expected steep drop, got ${difficulties[0]} -> ${difficulties[difficulties.length - 1]}`);
+  assert.equal(summary.newHighReached, false);
+
+  // Three consecutive strained (correct but slow/heavy-edit) answers during climb must trigger recovery
+  const strainRng = makeSeededRng(607);
+  let strainRun = createAdaptiveSession(startProfile, { scope: 'all', pace: 'balanced', sessionLength: 'endless' }, [], strainRng);
+  let strainState = strainRun.state;
+  let strainQ: Question | null = strainRun.firstQuestion;
+  // Pass 2 warmup questions smoothly to reach climb
+  for (let i = 0; i < 2 && strainQ; i += 1) {
+    const ms = Math.round(getAdaptiveExpectedMs(strainQ.primaryTag, strainQ.intensity ?? 0.5) * 0.9);
+    const step = stepAdaptiveSession(strainState, makeSimAttempt(strainQ, i, true, ms), [], strainRng);
+    strainState = step.nextState;
+    strainQ = step.nextQuestion;
+  }
+  assert.equal(strainState.phase, 'climb');
+  for (let i = 2; i < 5 && strainQ; i += 1) {
+    const slowCorrectMs = Math.round(getAdaptiveExpectedMs(strainQ.primaryTag, strainQ.intensity ?? 0.5) * 1.6);
+    const step = stepAdaptiveSession(
+      strainState,
+      makeSimAttempt(strainQ, i, true, slowCorrectMs, { backspaceCount: 2, selfCorrected: true }),
+      [],
+      strainRng
+    );
+    strainState = step.nextState;
+    strainQ = step.nextQuestion;
+  }
+  assert.equal(strainState.phase, 'recovery', 'Three consecutive strained answers during climb must trigger recovery');
+  assert.ok(strainState.recoveryCount >= 1);
+
+  // Careless fast slip drops gentler than genuine slow struggle
+  const fastSlip = evaluateAdaptiveAttempt(
+    makeSimAttempt(firstQuestion, 0, false, 700, { errorPattern: 'ones_digit_slip' }),
+    2000
+  );
+  const trueStruggle = evaluateAdaptiveAttempt(
+    makeSimAttempt(firstQuestion, 1, false, 3600, { errorPattern: 'other_calc_error' }),
+    2000
+  );
+  assert.ok(fastSlip.perf > trueStruggle.perf, `Fast slip (${fastSlip.perf}) should be gentler than true struggle (${trueStruggle.perf})`);
+});
+
+test('adaptive simulation 3: normal flow learner stays in target accuracy band, gets immediate breather after missed challenge, and pace tiers order cleanly', () => {
+  const simulateFlowUser = (pace: 'gentle' | 'balanced' | 'ambitious', seed: number) => {
+    const rng = makeSeededRng(seed);
+    const userSkill = 46;
+    const startProfile = resolveAdaptiveProfile(undefined, [], 'L3'); // D36
+    let { state, firstQuestion } = createAdaptiveSession(
+      startProfile,
+      { scope: 'all', pace, sessionLength: 'endless' },
+      [],
+      rng
+    );
+    let q: Question | null = firstQuestion;
+    let correct = 0;
+    let missedChallengeChecked = 0;
+    let sumD = 0;
+    const total = 35;
+
+    for (let i = 0; i < total && q; i += 1) {
+      const d = q.difficulty ?? state.currentTargetD;
+      sumD += d;
+      const prob = 1 / (1 + Math.exp((d - (userSkill + 12)) / 8));
+      const isCorrect = rng() < prob;
+      const expectedMs = getAdaptiveExpectedMs(q.primaryTag, q.intensity ?? 0.5);
+      const ratio = isCorrect ? (d < userSkill ? 0.7 : 1.05) : 1.45;
+      const attempt = makeSimAttempt(q, i, isCorrect, Math.round(expectedMs * ratio));
+      if (isCorrect) correct += 1;
+
+      const prevPhase = q.adaptivePhase;
+      const step = stepAdaptiveSession(state, attempt, [], rng);
+      if (prevPhase === 'challenge' && !isCorrect && step.nextQuestion) {
+        assert.equal(step.nextQuestion.adaptivePhase, 'breather', 'Missed challenge must trigger immediate breather');
+        assert.ok((step.nextQuestion.difficulty ?? 100) < d, 'Breather after missed challenge must lower difficulty');
+        missedChallengeChecked += 1;
+      }
+      state = step.nextState;
+      q = step.nextQuestion;
+    }
+
+    return {
+      accuracy: correct / total,
+      avgD: sumD / total,
+      summary: buildAdaptiveSessionSummary(state),
+      missedChallengeChecked,
+    };
+  };
+
+  const gentle = simulateFlowUser('gentle', 901);
+  const balanced = simulateFlowUser('balanced', 901);
+  const ambitious = simulateFlowUser('ambitious', 901);
+
+  assert.ok(balanced.accuracy >= 0.65 && balanced.accuracy <= 0.95, `Balanced accuracy ${balanced.accuracy} out of flow band`);
+  assert.ok(balanced.summary.endRating > balanced.summary.startRating, 'Balanced user below true skill should climb overall');
+  assert.ok(
+    gentle.avgD <= balanced.avgD && balanced.avgD <= ambitious.avgD,
+    `Expected pace intensity gradient gentle(${gentle.avgD.toFixed(1)}) <= balanced(${balanced.avgD.toFixed(1)}) <= ambitious(${ambitious.avgD.toFixed(1)})`
+  );
+  assert.ok(
+    gentle.summary.endRating <= balanced.summary.endRating &&
+      balanced.summary.endRating <= ambitious.summary.endRating,
+    'Expected skill ramp gentle <= balanced <= ambitious'
+  );
+});
+
+test('adaptive scope isolation and fixed-length 15-question confident finish work strictly', () => {
+  const intAllowed = new Set(getScopeAllowedTags('integer'));
+  const decAllowed = new Set(getScopeAllowedTags('decimal_plus'));
+  assert.ok(intAllowed.size === 16);
+  assert.ok(decAllowed.size === 11);
+  assert.ok(TAG_DIFFICULTY_PROFILES.mixed_two_step.maxD === 100);
+
+  // Integer scope 30 Qs (even on strong streak) never leaks L5/L6
+  let intRun = createAdaptiveSession(
+    { skillRating: 60, uncertainty: 10, peakRating: 60, totalQuestions: 10, sessionCount: 1, updatedAt: 1 },
+    { scope: 'integer', pace: 'ambitious', sessionLength: 'endless' },
+    [],
+    makeSeededRng(111)
+  );
+  let intQ: Question | null = intRun.firstQuestion;
+  let intState = intRun.state;
+  for (let i = 0; i < 30 && intQ; i += 1) {
+    assert.ok(intAllowed.has(intQ.primaryTag), `integer scope leaked ${intQ.primaryTag}`);
+    const step = stepAdaptiveSession(intState, makeSimAttempt(intQ, i, true, 1200), [], makeSeededRng(111 + i));
+    intState = step.nextState;
+    intQ = step.nextQuestion;
+  }
+
+  // Fixed-length 15 Qs decimal_plus ends at 15 with finish phase on Q15
+  let decRun = createAdaptiveSession(
+    { skillRating: 65, uncertainty: 8, peakRating: 65, totalQuestions: 10, sessionCount: 1, updatedAt: 1 },
+    { scope: 'decimal_plus', pace: 'balanced', sessionLength: 15 },
+    [],
+    makeSeededRng(222)
+  );
+  let decQ: Question | null = decRun.firstQuestion;
+  let decState = decRun.state;
+  const seenPhases: string[] = [];
+  let answered = 0;
+  while (decQ && answered < 20) {
+    assert.ok(decAllowed.has(decQ.primaryTag), `decimal_plus scope leaked ${decQ.primaryTag}`);
+    seenPhases.push(decQ.adaptivePhase ?? decState.phase);
+    const step = stepAdaptiveSession(decState, makeSimAttempt(decQ, answered, true, 2400), [], makeSeededRng(222 + answered));
+    decState = step.nextState;
+    decQ = step.nextQuestion;
+    answered += 1;
+  }
+  assert.equal(answered, 15, 'Fixed 15-question drill must stop cleanly at 15');
+  assert.equal(decQ, null);
+  assert.equal(seenPhases[14], 'finish', 'Final question of fixed-length drill must use finish phase');
 });

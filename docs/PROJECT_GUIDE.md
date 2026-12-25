@@ -1,21 +1,21 @@
 # Numa AI 开发快速预览与架构指南
 
 > **用途**：供 AI 编程助手与后续开发者快速建立全局上下文，避免每次改动都重新通读 2 万行源码。  
-> **当前版本**：`v1.2.12`（[`README.md`](../README.md) 仅保留面向用户的最新状态）。
+> **当前版本**：`v1.3.0`（[`README.md`](../README.md) 仅保留面向用户的最新状态）。
 
 ## 0. AI 快速预览（30 秒上下文）
 
 - **定位**：离线优先的极简个人口算速成训练应用（Web / PWA + Capacitor 8 Android APK），核心是纯本地 `decimal.js` 出题与统计分析，AI 为可选诊断/微课/追问增强。
 - **验证命令**：
   - 类型检查：`npm run lint`（`tsc --noEmit`）
-  - 单元测试：`npx tsx --test src/engine/numa.test.ts`（34 个 `node:test` 用例）
+  - 单元测试：`npx tsx --test src/engine/numa.test.ts`（41 个 `node:test` 用例）
   - 生产构建：`npm run build`（自动从 `package.json` 注入 `__APP_VERSION__`）
 - **绝对不要破坏的核心不变量（Hard Invariants）**：
   1. **精确算术**：L5/L6 出题、权重归一化、答案校验与错因分类必须走 `decimal.js`；除法必须逆向生成保证有限整除；表达式乘除符号必须是 Unicode `×` 与 `÷`。
   2. **AI 思考档位保真**：`resolveTaskThinkingMode` **禁止**静默降级用户显式选择的档位（`minimal`/`low`/`medium`/`high`/`max`）；**唯一例外**是 DeepSeek 处于默认 `'auto'` 时返回 `'off'` 以防跑满 64K 默认额度。
   3. **Capacitor 工程不在仓库内**：没有本地 `android/` 目录，`NumaHttpPlugin.java`、`NumaHapticsPlugin.java` 与 `MainActivity.java` 均在 `.github/workflows/build-apk.yml` 中动态生成，且 `CapacitorHttp.enabled` 必须保持 `false` 以兼容 Karing TUN。
-  4. **无 URL 路由（仅 3 处 Portal 底部抽屉）**：所有视图通过 `App.tsx` 的 `TAB_ORDER`（5 个常驻 keep-alive 标签页）和 `activeDrill` 全屏接管驱动；增删主 Tab 必须同步改 `src/App.tsx` 与 `src/components/BottomNav.tsx`（`grid-cols-*` 与胶囊宽度）。因 `.numa-tab-panel` 使用 `transform` 创建了包含块，覆盖底部导航的底部抽屉与顶部提示（`PlanView` 诊断参数抽屉、`CoachPanel` 全部 23 题型抽屉、`BadgeEmblem` 徽章墙抽屉与 `CheckinView` 解锁提示）必须通过 `createPortal(..., document.body)` 渲染。
-  5. **双写持久化与密钥安全**：`saveNumaState` 同步写 `localStorage` 并异步镜像 IndexedDB；`ActiveDrillDraft` 仅存 `localStorage`（24h 过期）；导出备份默认清空 `apiKey` 且始终剥离 `lastVerified`。
+  4. **无 URL 路由（Portal 底部抽屉）**：所有视图通过 `App.tsx` 的 `TAB_ORDER`（5 个常驻 keep-alive 标签页）和 `activeDrill` 全屏接管驱动；增删主 Tab 必须同步改 `src/App.tsx` 与 `src/components/BottomNav.tsx`（`grid-cols-*` 与胶囊宽度）。因 `.numa-tab-panel` 使用 `transform` 创建了包含块，覆盖底部导航的底部抽屉与顶部提示（`TrainView` 心流自由练设置抽屉、`PlanView` 诊断参数抽屉、`CoachPanel` 全部 23 题型抽屉、`BadgeEmblem` 徽章墙抽屉与 `CheckinView` 解锁提示）必须通过 `createPortal(..., document.body)` 渲染。
+  5. **双写持久化与密钥安全**：`saveNumaState` 同步写 `localStorage` 并异步镜像 IndexedDB；`ActiveDrillDraft` 仅存 `localStorage`（24h 过期，自适应模式同步保存 `adaptiveState`）；导出备份默认清空 `apiKey` 且始终剥离 `lastVerified`。
   6. **发版规范（每次推送必递增版本号）**：**每次上传/推送 `main` 时**，必须同步递增 `package.json` 的 `version`、`src/components/SettingsView.tsx` 的兜底版本字符串，以及 `README.md` / `docs/PROJECT_GUIDE.md` 中的当前版本标注；推送 `main` 后仅当 `v<version>` Release 不存在时才会自动构建发布 APK。
   7. **双文档同步**：任何涉及功能、界面布局、数据模型或架构不变量的修改，提交时必须同步更新 `README.md` 与 `docs/PROJECT_GUIDE.md`。
 - **改东西直接看**：[§11 常见修改定位速查表](#11-常见修改定位速查表cookbook) 与 [§12 已知边界情况](#12-已知边界情况轻微漂移与待补测项)。
@@ -32,7 +32,7 @@
 | **样式与图标** | Tailwind CSS `4.3.3`（`@tailwindcss/vite`）+ `lucide-react` |
 | **图表** | Recharts `3.11.3`（正确率面积图、耗时柱状图） |
 | **高精度算术** | `decimal.js` `10.6.0`（全 L5/L6 生成、权重归一化、答案校验与错因分类） |
-| **测试框架** | Node 内置 `node:test` + `node:assert/strict`（通过 `npx tsx --test src/engine/numa.test.ts` 运行，共 34 个用例） |
+| **测试框架** | Node 内置 `node:test` + `node:assert/strict`（通过 `npx tsx --test src/engine/numa.test.ts` 运行，共 41 个用例） |
 | **Android 打包** | Capacitor 8（**仓库不提交 `android/` 目录**，由 GitHub Actions 动态生成并注入图标、Manifest 补丁（含 `VIBRATE`）、原生插件 `NumaHttpPlugin.java` / `NumaHapticsPlugin.java` 及 Release 签名） |
 | **字体** | `Plus Jakarta Sans` + 中文字体回退；数字与公式使用 `JetBrains Mono` |
 | **主题** | 三态外观 `ThemePreference`（`system` 跟随系统自动切换 / `light` 浅色 / `dark` OLED 纯黑 `#000000`），通过 `index.html` `color-scheme` meta 与防闪烁脚本 + `prefers-color-scheme` / `visibilitychange` / `focus` 监听 + Capacitor 8 `SystemBars.setStyle` 驱动 `<html class="dark">` |
@@ -42,9 +42,9 @@
 
 ```text
 Numa/
-├── README.md                          # 面向用户的最新状态说明（v1.2.12，不含历史更新日志）
+├── README.md                          # 面向用户的最新状态说明（v1.3.0，不含历史更新日志）
 ├── docs/PROJECT_GUIDE.md              # 本文档：AI 开发快速预览与完整架构手册
-├── package.json                       # 版本号(1.2.12)、脚本与依赖
+├── package.json                       # 版本号(1.3.0)、脚本与依赖
 ├── vite.config.ts                     # __APP_VERSION__ 注入、Tailwind、react/lucide 预打包、DISABLE_HMR
 ├── index.html                         # PWA meta、color-scheme、theme-color、防闪烁主题脚本、Google Fonts
 ├── public/                            # favicon.svg、icon-192/512、apple-touch-icon、manifest.webmanifest
@@ -56,27 +56,28 @@ Numa/
     ├── index.css                      # 设计 Token、矮屏密度变量(<=720px)、双主题、全局隐藏滚动条、0ms 按压反馈与收紧转场类
     ├── App.tsx                        # 根状态、冷启动 IDB 恢复、系统主题监听与 SystemBars 同步、全局触控反馈安装、5 Tab keep-alive 与全部业务回调
     ├── types/
-    │   └── numa.ts                    # 全局纯类型定义与数据结构字典（含 ThemePreference / ResolvedTheme）
+    │   └── numa.ts                    # 全局纯类型定义与数据结构字典（含 ThemePreference / ResolvedTheme 与自适应自由练类型）
     ├── engine/
     │   ├── tagCatalog.ts              # (249行) L1–L6 与 23 个细分题型静态目录
-    │   ├── mathEngine.ts              # (691行) decimal.js 出题、Hamilton 分层、反扎堆、去重与校验
+    │   ├── mathEngine.ts              # decimal.js 出题（含可选 intensity 强度分层）、Hamilton 分层、反扎堆、去重与校验
+    │   ├── adaptiveEngine.ts          # 智能心流自由练纯函数状态机：连续难度标定、波浪爬坡、喘息/降压护航与稳态能力追踪
     │   ├── techniques.ts              # (272行) 全 23 题型离线速算锦囊（纯静态数据）
     │   ├── analytics.ts               # (2698行) 错因分类、EB 掌控度、多轮复盘、双模式压缩、增量判定与打卡引擎
     │   ├── aiService.ts               # (4171行) 8 家预设、思考深度映射、JSON 修复、NumaHttp 桥接与 AI 请求入口
-    │   ├── storage.ts                 # localStorage + IndexedDB 双写、主题解析清洗、备份与 Demo 数据
+    │   ├── storage.ts                 # localStorage + IndexedDB 双写、主题/自适应偏好与档案清洗、备份与 Demo 数据
     │   ├── sound.ts                   # 零延迟预渲染 AudioBuffer 音效合成、软限幅压缩总线、音频预热与做题静默保活
     │   ├── haptics.ts                 # NumaHaptics（原生线性马达）/ Capacitor Haptics / navigator.vibrate 触感回退
     │   ├── touchFeedback.ts           # 全局 pointerdown 即时 [data-pressed] 控制器、多指并发、滑移取消与微触音
-    │   └── numa.test.ts               # 34 个核心单元测试
+    │   └── numa.test.ts               # 41 个核心单元与虚拟用户仿真测试
     └── components/
         ├── BottomNav.tsx              # 5 栏磨砂底部导航（响应 --numa-nav-h、pointerdown 即时切换）、弹簧指示器与角标
         ├── SegmentedPager.tsx          # 通用分段胶囊切换器（pointerdown 即时切换、支持方向键）
         ├── PagedViewport.tsx          # (122行) keep-alive 子分页弹性列容器（flex-col，保留滚动位置）
         ├── ListPager.tsx              # useAutoPageSize / usePagination Hook 与 pointerdown 紧凑翻页器
-        ├── TrainView.tsx              # 训练页（三态主题快切、两子页顶部对齐铺满视口：今日专注指标条/计划主卡/错题与重点题型卡 / L1–L6 阶梯网格）
+        ├── TrainView.tsx              # 训练页（三态主题快切、今日专注 / 自由练：心流主卡 + Portal 参数抽屉 + L1–L6 手动选阶网格）
         ├── BadgeEmblem.tsx            # 8 阶静态拟真金属 SVG 打卡徽章（无动态效果、多层倒角/立体币边/车削纹理）与 Portal 徽章墙抽屉
         ├── CheckinView.tsx            # 打卡页（页头静态迷你徽章与内联连续天数、静态解锁提示、今日卡、月历内嵌当日详情与 2 条分页）
-        ├── DrillSession.tsx           # 全屏做题接管页（DOM Ref 零重渲染计时器、稳定回调、做题音频保活、轨迹追踪、后台暂停、三页结算）
+        ├── DrillSession.tsx           # 全屏做题接管页（动态题列/无尽结算、难度细条与相态提示、DOM Ref 计时器、三页结算含 SVG 难度轨迹卡）
         ├── NumericKeypad.tsx          # Memoized 4 列定制数字键盘（pointerdown 多指并发输入、含跳过/确认双态）
         ├── PlanView.tsx               # (1131行) 计划页（单行页头、紧凑操作条 + Portal 参数抽屉、单条口诀轮播）
         ├── CoachPanel.tsx             # (914行) AI 技巧课堂（单行推荐芯片 + Portal 23 题型抽屉、可折叠避坑、内滚正文）
@@ -99,6 +100,7 @@ flowchart TD
     Haptics["src/engine/haptics.ts"]
     Math["src/engine/mathEngine.ts<br/>(+ decimal.js)"]
     Analytics["src/engine/analytics.ts<br/>(+ decimal.js)"]
+    Adaptive["src/engine/adaptiveEngine.ts"]
     AI["src/engine/aiService.ts"]
     Storage["src/engine/storage.ts"]
     App["src/App.tsx"]
@@ -108,22 +110,28 @@ flowchart TD
     Types --> Tech
     Types --> Math
     Types --> Analytics
+    Types --> Adaptive
     Types --> AI
     Types --> Storage
     Catalog --> Math
     Catalog --> Analytics
+    Catalog --> Adaptive
     Catalog --> AI
     Catalog --> Storage
     Math --> Analytics
+    Math --> Adaptive
     Math --> Storage
     Tech --> AI
+    Analytics --> Adaptive
     Analytics --> AI
     Analytics --> Storage
     AI --> Storage
     Storage --> App
     Analytics --> App
+    Adaptive --> App
     AI --> App
     Math --> App
+    Adaptive --> Views
     App --> Views
     Sound --> Views
     Haptics --> Views
@@ -134,7 +142,7 @@ flowchart TD
 
 ### 页面路由与全屏接管模型
 
-项目**不使用 URL 路由**，全部主视图由 `App.tsx` 的状态驱动（仅 `PlanView` 诊断参数抽屉与 `CoachPanel` 全部题型抽屉使用 `createPortal(..., document.body)` 覆盖底部导航）：
+项目**不使用 URL 路由**，全部主视图由 `App.tsx` 的状态驱动（`TrainView` 心流自由练设置抽屉、`PlanView` 诊断参数抽屉、`CoachPanel` 全部题型抽屉、`BadgeEmblem` 徽章墙与 `CheckinView` 解锁提示使用 `createPortal(..., document.body)` 覆盖底部导航）：
 
 ```mermaid
 flowchart LR
@@ -164,7 +172,8 @@ flowchart LR
 
 - `InputEventKind`: `'digit' | 'decimal' | 'backspace' | 'clear' | 'submit'`
 - `ErrorPatternId`: `'carry_borrow_10' | 'ones_digit_slip' | 'decimal_shift' | 'digit_transposition' | 'incomplete_input' | 'other_calc_error'`
-- `SessionMode`: `'placement' | 'plan' | 'level' | 'mistakes' | 'review'`
+- `SessionMode`: `'placement' | 'plan' | 'level' | 'mistakes' | 'review' | 'adaptive'`
+- 自适应自由练类型：`AdaptiveScope`（`'all' | 'integer' | 'decimal_plus'`）、`AdaptivePace`（`'gentle' | 'balanced' | 'ambitious'`）、`AdaptiveSessionLength`（`'endless' | 15 | 20`）、`AdaptivePhase`（`'warmup' | 'climb' | 'challenge' | 'breather' | 'recovery' | 'finish'`）、`AdaptiveAttemptFeeling`（`'breezy' | 'flow' | 'strained' | 'struggling'`）
 - `ReviewReason`: `'wrong' | 'slow' | 'both'`
 - `ThinkingMode`: `'auto' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'max'`
 - `DiagnosisScope`: `'single'`（**累计分析**）| `'summary'`（**全部复盘**）
@@ -179,9 +188,9 @@ flowchart LR
 
 ```ts
 interface NumaState {
-  settings: AppSettings;                // 主题、autoJudge、soundFeedback、defaultQuestionCount、networkProxy
+  settings: AppSettings;                // 主题、autoJudge、soundFeedback、defaultQuestionCount、networkProxy、adaptivePreferences
   aiConfig: AIConfig;                   // activeProvider + 8 个 ProviderConfig
-  sessions: SessionRecord[];            // 全量历史练习与逐题 AttemptRecord（含 inputPath）
+  sessions: SessionRecord[];            // 全量历史练习与逐题 AttemptRecord（含 inputPath 与可选自适应元数据/adaptiveSummary）
   currentPlan: AIStagePlan;             // stage_name、daily_questions、target_accuracy、target_avg_ms、weights
   diagnoses: AIDiagnosisResult[];       // 新->旧排列；含 scope、sourceSessionId、sourceSessionIds、token/模型证明
   lessons?: AITechniqueLesson[];        // 最多保留 15 篇微课，内含 chat 多轮追问记录
@@ -190,6 +199,7 @@ interface NumaState {
   estimatedLevel: LevelId;
   resolvedReviewMap: Record<string, number>;       // expression -> 消灭时间戳（ms）
   checkins?: Record<string, DailyCheckinRecord>;   // local YYYY-MM-DD -> { dateKey, checkedInAt, note? }
+  adaptiveProfile?: AdaptiveProfile;               // 独立稳态能力分 skillRating、uncertainty、peakRating、总题数/局数
 }
 ```
 
@@ -216,10 +226,20 @@ interface NumaState {
 - **阶梯自由练自适应倾角 `generateLevelSession(level, count, rng, weaknessWeights?)`**：
   - 传入弱项分时，相对权重映射为 `0.6 + (weak / maxWeak) * 1.4`（锁定区间 `[0.6, 2.0]`，最大倾斜约 `3.33x`，防止弱项饿死强项）。
 - **摸底测试 `generatePlacementTest`**：固定 **20 题**（L1×4、L2×4、L3×4、L4×3、L5×3、L6×2），**刻意不包含** `div_multi`、`dec_mul_dec_1dp`、`mixed_int_dec_mul_div` 3 项。
+- **题型内强度支持 `generateQuestionByTag(tag, rng, intensity?)`**：
+  - 不传 `intensity` 时 100% 沿用默认随机逻辑；传入 `[0, 1]` 强度值时分派至 `generateQuestionByTagWithIntensity`，在 23 个题型内分层调控数字范围、进退位复杂度、因子友好度与两步括号结构（全 L5/L6 继续走 `Decimal` 与逆向整除，不破坏单向依赖拓扑）。
 - **答案校验 `isAnswerExactMatch(userInput, correctAnswer, mode)`**：
   - 正则门槛 `/^-?\d*(\.\d+)?$/`，拒绝空串、`.`、`-` 及尾随小数点（`'auto'` 下亦明确拦 `endsWith('.')`）；再通过 `new Decimal(trimmed).equals(new Decimal(correctAnswer))` 精确比对。
 
-### 4.3 反馈层（`sound.ts` / `haptics.ts` / `touchFeedback.ts`）
+### 4.3 智能心流自适应引擎（`src/engine/adaptiveEngine.ts`）
+
+- **连续难度标定 `TAG_DIFFICULTY_PROFILES`**：按真实认知负荷在 `[0, 100]` 连续轴上为全部 23 个 `TagId` 定义 `[minD, baseD, maxD]`（交叉覆盖 L2/L3 与 L4/L5 断层），支持 `all`（L1–L6）/ `integer`（L1–L4）/ `decimal_plus`（L4–L6）三种范围。
+- **3 档节奏 `ADAPTIVE_PACE_CONFIG`**：`gentle`（温和护心）、`balanced`（标准心流）、`ambitious`（积极冲高），控制爬坡步长、冲高阈值、最大连探题数、强制喘息时长与稳态更新速率。
+- **实时体感评估 `evaluateAdaptiveAttempt`**：结合 Winsorize 耗时比与 `selfCorrected` / 退格 / 清空 / `errorPattern` 判定 `breezy` / `flow` / `strained` / `struggling`（极快尾数/写反手滑错仅轻度缓冲 `-0.55`）。
+- **6 相态波浪调控 `createAdaptiveSession` / `stepAdaptiveSession`**：`warmup` → `climb` → `challenge`（限 1–2 题探针，前置弱项降权）→ `breather`（无论对错强制回落巩固）→ `recovery`（连错或连续 3 题 `strained` 触发温柔降压）→ `finish`（定长 15/20 题局末自信收尾）；默认支持 `targetCount = null` 无尽模式。
+- **冷启动与档案结算**：`resolveAdaptiveProfile` 从历史题型掌控度或 `estimatedLevel` 自动定锚（独立维护，不覆盖首页摸底定级）；`sessionPeakDifficulty` 仅记录**已作答题目**的最高难度；`finalizeAdaptiveProfile` 依据 `conqueredPeak` 更新跨局 `peakRating`（防失败探针虚高）。
+
+### 4.4 反馈层（`sound.ts` / `haptics.ts` / `touchFeedback.ts`）
 
 - `sound.ts`：`playFeedbackTone('tap' | 'util' | 'ui' | 'correct' | 'wrong', enabled)`，使用 `AudioContext({ latencyHint: 'interactive' })`、共享 `DynamicsCompressorNode` 软限幅总线与确定性 `synthesizeFeedbackSamples` 预渲染 `AudioBuffer`（`tap`: 3.2kHz 机械击键 + 960→260Hz 键体并带 ±2.5% 微音高浮动；`util`: 柔和低频退格/清空音；`ui`: 轻盈导航/按钮微触音；`correct`: `C6(1046.50Hz) → E6(1318.51Hz)` 谐波和弦；`wrong`: 扬声器友好双顿音）；提供 `warmUpAudio()` 首触预热与 `setAudioKeepAlive(active)` 做题期间静默保活（切后台自动停用）。
 - `haptics.ts`：`triggerHaptic('selection' | 'light' | 'medium' | 'success' | 'error')`，优先调用原生 `window.Capacitor?.Plugins?.NumaHaptics.trigger`（`View.performHapticFeedback`），次选 `Capacitor.Plugins.Haptics`，最后回退 `navigator.vibrate`。
@@ -376,6 +396,7 @@ interface NumaState {
   - `sanitizeLessons`：最多保留 **15** 篇；丢弃非正 Token 统计。
   - `sanitizeCoachRecommendations`：最多保留 **5** 条，过滤未知 Tag。
   - `sanitizeCheckins`：键必须匹配 `/^\d{4}-\d{2}-\d{2}$/`，`note` 截断至 **120** 字符。
+  - `sanitizeAdaptivePreferences` / `sanitizeAdaptiveProfile` / `sanitizeAdaptiveSessionState`：默认偏好 `scope:'all'`、`pace:'balanced'`、`sessionLength:'endless'`；`skillRating`/`peakRating` 夹逼 `[2, 100]`；旧版备份缺失自适应字段时优雅回退；草稿恢复仅在 `mode === 'adaptive'` 时还原合法 `adaptiveState`。
   - `normalizeLoadedState`：始终合并 `PROVIDER_PRESETS` 确保新预设可见，并对 `currentPlan.weights` 重新归一化。
 - **备份安全策略（`schemaVersion: 1`, `app: 'Numa'`）**：
   - 导出默认清空 `apiKey`（除非勾选 `includeApiKeys`），并始终剥离 `lastVerified`。
@@ -400,10 +421,10 @@ interface NumaState {
 
 | 组件 | 子分页 / 关键区域 | 核心交互与注意事项 |
 | --- | --- | --- |
-| **`TrainView`** | `focus`（今日专注）/ `levels`（阶梯自由练） | 页头右侧按钮在 `system` / `light` / `dark` 三态外观间循环切换；两子页均采用顶部对齐铺满视口（`numa-vp-content`）。`focus` 已摸底展示 1×4 今日指标条（今日题数/正确率/均耗/连续打卡）+ 计划主卡 + 弹性填充的错题/重点题型卡（支持单点特训 10 题与内滚兜底），未摸底展示摸底引导主卡 + L1–L6 覆盖速览（含历史错题入口）；`levels` 展示顶部题量控制条（`10/15/20`）+ `flex-1` 2×3 阶梯卡片（弱项倾角加权、例题胶囊在 `≤720px` 矮屏隐藏、底部呈现各阶正确率/均耗进度）+ 底部强化弱项/摸底快捷条。 |
+| **`TrainView`** | `focus`（今日专注）/ `levels`（自由练） | 页头右侧按钮在 `system` / `light` / `dark` 三态外观间循环切换；两子页均采用顶部对齐铺满视口（`numa-vp-content`）。`focus` 已摸底展示 1×4 今日指标条 + 计划主卡 + 错题/重点题型卡，未摸底展示摸底引导主卡 + L1–L6 覆盖速览；`levels` 顶部新增紧凑**「智能心流自由练」Hero 主卡**（展示稳态 `D` 值/等效阶梯/历史新高，参数芯片通过 `createPortal(..., document.body)` 打开底部抽屉配置题型范围/3 档节奏/无尽或定长 15/20 题），下方保留紧凑 `L1–L6 手动选阶`（`10/15/20`）2×3 网格与底部强化弱项/摸底快捷条。 |
 | **`BadgeEmblem`** | 静态拟真金属 SVG 徽章 + Portal 底部抽屉 | 8 阶累计打卡天数徽章（`1/7/14/30/60/100/200/365` 天，断签不降级），`+ − × ÷ √ π ∑ ∞` 口算符号与紫铜→幻彩曜石材质进阶；**已移除全部动态效果**（无旋转/浮沉/扫光/闪星/光束），采用两阶段接地阴影、立体币边厚度、7 段高对比度斜角金属倒角、各向异性锥形反光、同心车削纹理、3D 半球铆珠、雕刻月桂/皇冠与高浮雕压铸符号；`BadgeWallSheet` 通过 `createPortal` 渲染，静态展示主徽章、进度条、4×2 徽章墙与解锁条件。 |
-| **`CheckinView`** | 单屏双卡布局（`PagedViewport`） | 页头左侧展示静态可点击迷你徽章与等级标签，副标题内联 `连续/最长/累计` 天数；升级时（`storageReady` 守卫 + 增量 `+1` 天）触发触感/音效与 Portal 静态解锁提示（`numa-pop-in`）；今日达标自动打卡/手动补签卡片（含备注输入 `maxLength=80`）；月历标题行合并图例，格高随屏高自动切换（`.numa-cal-cell`），选中日期详情与场次列表内嵌于月历卡底部（每页最多 2 条带分页）。 |
-| **`DrillSession`** | 作答态 / 结算三页（`summary`/`mistakes`/`traces`） | DOM Ref 直写单题计时器（零 20Hz 重渲染）、稳定输入回调、做题音频保活；`visibilitychange` 后台自动暂停单题计时；草稿实时落盘；每题采集最多 30 步 `inputPath`；正确 `150ms` / 错误 `680ms` 延迟切题；桌面监听 `0-9 . Backspace Escape Enter`；结算支持跳转「前往 AI 累计分析与计划」及单题「学技巧」。 |
+| **`CheckinView`** | 单屏双卡布局（`PagedViewport`） | 页头左侧展示静态可点击迷你徽章与等级标签，副标题内联 `连续/最长/累计` 天数；升级时（`storageReady` 守卫 + 增量 `+1` 天）触发触感/音效与 Portal 静态解锁提示（`numa-pop-in`）；今日达标自动打卡/手动补签卡片（含备注输入 `maxLength=80`）；月历标题行合并图例，格高随屏高自动切换（`.numa-cal-cell`），选中日期详情与场次列表内嵌于月历卡底部（每页最多 2 条带分页，模式标签含 `adaptive: '智练'`）。 |
+| **`DrillSession`** | 作答态 / 结算三页（`summary`/`mistakes`/`traces`） | DOM Ref 直写单题计时器（零 20Hz 重渲染）、稳定输入回调、做题音频保活；自适应模式支持动态追加题列与无尽模式随时「结束结算」（清除切题定时器防二次写入），定长自适应局顶栏按 `targetCount` 显示总题数，极细顶条按当前题 `difficulty` 与相态着色（爬坡钴蓝/冲高琥珀/喘息与降压翡翠）；`visibilitychange` 后台暂停；草稿实时落盘；结算总览在自适应模式下额外渲染**内联 SVG 心流难度轨迹卡**（稳态变化、已答峰值、冲高表现与新高徽标）。 |
 | **`NumericKeypad`** | Memoized 4 列定制键帽 | `pointerdown` 瞬时触发且支持多指并发；`touch-none` 杜绝滚动判别延迟；`autoJudge && !hasValue` 时确认键变为「跳过」，有值时显示「提交/确认」。 |
 | **`PlanView`** | `stage` / `diagnosis` / `coach` | 单行页头合并分段胶囊与右侧上下文按钮（`coach` 页显示 `推荐` 刷新按钮，其余显示模型设置入口）。诊断页收为双行操作条（参数芯片 `● Gemini · 思考:默认 · 累计分析(N组) ▾` + 主按钮与 `ⓘ` 说明切换）；完整参数（测连通、7 档思考深度、分析模式、覆盖重算）在 `createPortal` 底部抽屉中调整；推荐芯片单行横滑；口诀改为 `1/N ‹ ›` 单条切换；归档列表接入 `useAutoPageSize`。 |
 | **`CoachPanel`** | `guide`（离线锦囊）/ `lesson`（AI 精讲）/ `chat`（追问） | 顶部收为单行横向推荐芯片（`首要`/`重点`/`巩固`）+ `全部 ▾` 按钮（打开 `createPortal` 6 阶 23 题型底部抽屉）；推荐理由下移至内容卡标题下方；「常见避坑」支持折叠且在 `≤720px` 矮屏默认收起；锦囊/精讲/追问正文均在 `flex-1 min-h-0` 卡片内滚动，底部主按钮固定。 |
@@ -436,7 +457,7 @@ interface NumaState {
 
 ---
 
-## 10. 单元测试矩阵（`src/engine/numa.test.ts`，共 34 个用例）
+## 10. 单元测试矩阵（`src/engine/numa.test.ts`，共 41 个用例）
 
 - **出题引擎（8 项）**：23 题型 Decimal 精确验算、L1/L2 进退位不变量、L5 有限小数除法、auto/manual 校验边界、20 题摸底蓝图、加权会话与去重、分级会话隔离、Hamilton 分层/反扎堆/交换律去重/弱项倾角。
 - **AI 预设、路由与思考配置（6 项）**：8 家预设与 URL 构建、Gemini 原生路由与归一化、Gemini 2.5/3/4/Gemma4 思考参数、OpenAI 兼容各厂商思考参数（含 DeepSeek `auto→disabled`）、思考选项回退与 `resolveMaxOutputTokens`、全 7 类任务显式思考档位不降级与超时缩放。
@@ -444,6 +465,7 @@ interface NumaState {
 - **错误处理与代理（2 项）**：Karing 地区限制提示、23 题型锦囊覆盖与代理设置/备份往返。
 - **分析、压缩与资格判定（9 项）**：统计与趋势/进度、复刷队列与消灭、错因分类与路径格式化、多轮复盘/Empirical Bayes/遗忘曲线排序、基线/瓶颈/ZPD/三级推荐优先级、50 组千题负载压缩上限验证（`single < 650 tok` / `summary < 1000 tok`）、`single` 与 `summary` 独立资格判定、累计增量批次筛选与覆盖重选。
 - **存储、打卡、主题与反馈层（4 项）**：状态/草稿恢复与 `lastVerified` 往返、打卡连签（含昨日保活与手动补签）/周一月历网格/备份往返、三态主题（`system`/`light`/`dark`）解析/清洗/循环/备份往返、`synthesizeFeedbackSamples` 确定性波形边界/峰值/瞬态能量校验与 Node 环境下音频/触感安全空操作。
+- **智能心流自适应引擎与强度参数化（7 项）**：全 23 题型在 `intensity = 0 / 0.5 / 1.0` 下 Decimal 精确验算/Unicode 符号/进退位不变量、省略 `intensity` 的确定性向后兼容、冷启动定锚/清洗/草稿 `adaptiveState` 与旧版备份兼容往返、学霸无尽局波浪爬坡与仅统计已答题 `peakDifficulty` 仿真、吃力新手降压与连续 3 题 `strained` 触发 `recovery` 及手滑快错缓冲仿真、正常心流学习者逻辑函数仿真与失手冲高强制喘息及 3 档节奏梯度对比、`integer`/`decimal_plus` 范围隔离与 15 题定长 `finish` 自信收尾。
 
 ---
 

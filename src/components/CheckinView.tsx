@@ -48,6 +48,7 @@ const MODE_LABELS: Record<SessionRecord['mode'], string> = {
   level: '自由练',
   mistakes: '弱项',
   review: '消灭',
+  adaptive: '智练',
 };
 
 function formatDateHeading(dateKey: string, todayKey: string): string {

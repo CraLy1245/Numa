@@ -1,5 +1,12 @@
 import type {
   ActiveDrillDraft,
+  AdaptivePace,
+  AdaptivePhase,
+  AdaptivePreferences,
+  AdaptiveProfile,
+  AdaptiveScope,
+  AdaptiveSessionLength,
+  AdaptiveSessionState,
   AIStagePlan,
   AITechniqueLesson,
   AttemptRecord,
@@ -47,6 +54,15 @@ const VALID_SESSION_MODES: SessionMode[] = [
   'level',
   'mistakes',
   'review',
+  'adaptive',
+];
+const VALID_ADAPTIVE_PHASES: AdaptivePhase[] = [
+  'warmup',
+  'climb',
+  'challenge',
+  'breather',
+  'recovery',
+  'finish',
 ];
 const LEGACY_GEMINI_OPENAI_RE =
   /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/openai\/?$/i;
@@ -193,6 +209,163 @@ export function sanitizeNetworkProxy(val: unknown): NetworkProxySettings {
       : DEFAULT_NETWORK_PROXY.port;
   const protocol = rec.protocol === 'socks' ? 'socks' : 'http';
   return { mode, host, port, protocol };
+}
+
+export const DEFAULT_ADAPTIVE_PREFERENCES: AdaptivePreferences = {
+  scope: 'all',
+  pace: 'balanced',
+  sessionLength: 'endless',
+};
+
+export function sanitizeAdaptivePreferences(val: unknown): AdaptivePreferences {
+  if (!val || typeof val !== 'object') {
+    return { ...DEFAULT_ADAPTIVE_PREFERENCES };
+  }
+  const rec = val as Record<string, unknown>;
+  const scope: AdaptiveScope =
+    rec.scope === 'all' || rec.scope === 'integer' || rec.scope === 'decimal_plus'
+      ? rec.scope
+      : DEFAULT_ADAPTIVE_PREFERENCES.scope;
+  const pace: AdaptivePace =
+    rec.pace === 'gentle' || rec.pace === 'balanced' || rec.pace === 'ambitious'
+      ? rec.pace
+      : DEFAULT_ADAPTIVE_PREFERENCES.pace;
+  const sessionLength: AdaptiveSessionLength =
+    rec.sessionLength === 'endless' ||
+    rec.sessionLength === 15 ||
+    rec.sessionLength === 20
+      ? rec.sessionLength
+      : DEFAULT_ADAPTIVE_PREFERENCES.sessionLength;
+  return { scope, pace, sessionLength };
+}
+
+export function sanitizeAdaptiveProfile(
+  val: unknown
+): AdaptiveProfile | undefined {
+  if (!val || typeof val !== 'object') return undefined;
+  const rec = val as Record<string, unknown>;
+  if (
+    typeof rec.skillRating !== 'number' ||
+    !Number.isFinite(rec.skillRating) ||
+    typeof rec.peakRating !== 'number' ||
+    !Number.isFinite(rec.peakRating)
+  ) {
+    return undefined;
+  }
+  const skillRating = Math.max(2, Math.min(100, Number(rec.skillRating.toFixed(1))));
+  const peakRating = Math.max(
+    skillRating,
+    Math.min(100, Number(rec.peakRating.toFixed(1)))
+  );
+  const uncertainty =
+    typeof rec.uncertainty === 'number' && Number.isFinite(rec.uncertainty)
+      ? Math.max(4, Math.min(16, Number(rec.uncertainty.toFixed(1))))
+      : 8;
+  const totalQuestions =
+    typeof rec.totalQuestions === 'number' && Number.isFinite(rec.totalQuestions)
+      ? Math.max(0, Math.round(rec.totalQuestions))
+      : 0;
+  const sessionCount =
+    typeof rec.sessionCount === 'number' && Number.isFinite(rec.sessionCount)
+      ? Math.max(0, Math.round(rec.sessionCount))
+      : 0;
+  const updatedAt =
+    typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt)
+      ? rec.updatedAt
+      : Date.now();
+  return {
+    skillRating,
+    uncertainty,
+    peakRating,
+    totalQuestions,
+    sessionCount,
+    updatedAt,
+  };
+}
+
+function sanitizeAdaptiveSessionState(
+  val: unknown
+): AdaptiveSessionState | undefined {
+  if (!val || typeof val !== 'object') return undefined;
+  const rec = val as Record<string, unknown>;
+  const phase =
+    typeof rec.phase === 'string' &&
+    (VALID_ADAPTIVE_PHASES as string[]).includes(rec.phase)
+      ? (rec.phase as AdaptivePhase)
+      : null;
+  if (
+    !phase ||
+    typeof rec.skillRating !== 'number' ||
+    !Number.isFinite(rec.skillRating) ||
+    typeof rec.startRating !== 'number' ||
+    !Number.isFinite(rec.startRating) ||
+    typeof rec.currentTargetD !== 'number' ||
+    !Number.isFinite(rec.currentTargetD)
+  ) {
+    return undefined;
+  }
+  const scope: AdaptiveScope =
+    rec.scope === 'all' || rec.scope === 'integer' || rec.scope === 'decimal_plus'
+      ? rec.scope
+      : 'all';
+  const pace: AdaptivePace =
+    rec.pace === 'gentle' || rec.pace === 'balanced' || rec.pace === 'ambitious'
+      ? rec.pace
+      : 'balanced';
+  const targetCount =
+    rec.targetCount === null ||
+    (typeof rec.targetCount === 'number' &&
+      Number.isInteger(rec.targetCount) &&
+      rec.targetCount > 0)
+      ? rec.targetCount
+      : null;
+  const num = (v: unknown, fallback = 0) =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  const recentTags = Array.isArray(rec.recentTags)
+    ? rec.recentTags.filter((t): t is TagId => typeof t === 'string' && t in TAG_CATALOG)
+    : [];
+  const recentFeelings = Array.isArray(rec.recentFeelings)
+    ? rec.recentFeelings.filter(
+        (f): f is AdaptiveSessionState['recentFeelings'][number] =>
+          f === 'breezy' || f === 'flow' || f === 'strained' || f === 'struggling'
+      )
+    : [];
+  const recentCanonicalKeys = Array.isArray(rec.recentCanonicalKeys)
+    ? rec.recentCanonicalKeys.filter((k): k is string => typeof k === 'string')
+    : [];
+
+  return {
+    scope,
+    pace,
+    targetCount,
+    startRating: rec.startRating,
+    skillRating: rec.skillRating,
+    uncertainty: num(rec.uncertainty, 8),
+    previousPeakRating: num(rec.previousPeakRating, rec.startRating),
+    sessionPeakDifficulty: num(rec.sessionPeakDifficulty, rec.currentTargetD),
+    sessionConqueredPeak: num(rec.sessionConqueredPeak, 0),
+    currentTargetD: rec.currentTargetD,
+    currentIntensity: Math.max(0, Math.min(1, num(rec.currentIntensity, 0.5))),
+    phase,
+    phaseStep: Math.max(0, Math.round(num(rec.phaseStep, 0))),
+    waveIndex: Math.max(0, Math.round(num(rec.waveIndex, 0))),
+    momentum: Math.max(-1, Math.min(1, num(rec.momentum, 0))),
+    consecutiveEasy: Math.max(0, Math.round(num(rec.consecutiveEasy, 0))),
+    consecutiveBreezy: Math.max(0, Math.round(num(rec.consecutiveBreezy, 0))),
+    consecutiveStruggle: Math.max(0, Math.round(num(rec.consecutiveStruggle, 0))),
+    breatherRemaining: Math.max(0, Math.round(num(rec.breatherRemaining, 0))),
+    recentFeelings,
+    recentTags,
+    recentCanonicalKeys,
+    questionsAnswered: Math.max(0, Math.round(num(rec.questionsAnswered, 0))),
+    challengeCount: Math.max(0, Math.round(num(rec.challengeCount, 0))),
+    challengeCorrect: Math.max(0, Math.round(num(rec.challengeCorrect, 0))),
+    recoveryCount: Math.max(0, Math.round(num(rec.recoveryCount, 0))),
+    lastAdjustmentLabel:
+      typeof rec.lastAdjustmentLabel === 'string' && rec.lastAdjustmentLabel.trim()
+        ? rec.lastAdjustmentLabel.trim()
+        : '稳步爬坡',
+  };
 }
 
 export function sanitizeLessons(val: unknown): AITechniqueLesson[] {
@@ -347,6 +520,7 @@ export function createInitialState(): NumaState {
       soundFeedback: true,
       defaultQuestionCount: 15,
       networkProxy: { ...DEFAULT_NETWORK_PROXY },
+      adaptivePreferences: { ...DEFAULT_ADAPTIVE_PREFERENCES },
     },
     aiConfig: createDefaultAIConfig(),
     sessions: [],
@@ -358,6 +532,7 @@ export function createInitialState(): NumaState {
     estimatedLevel: 'L1',
     resolvedReviewMap: {},
     checkins: {},
+    adaptiveProfile: undefined,
   };
 }
 
@@ -399,6 +574,9 @@ export function normalizeLoadedState(raw: unknown): NumaState {
         ...(parsed.settings ?? {}),
         theme: sanitizeTheme(parsed.settings?.theme),
         networkProxy: sanitizeNetworkProxy(parsed.settings?.networkProxy),
+        adaptivePreferences: sanitizeAdaptivePreferences(
+          parsed.settings?.adaptivePreferences
+        ),
       },
       aiConfig: {
         activeProvider:
@@ -428,6 +606,7 @@ export function normalizeLoadedState(raw: unknown): NumaState {
           ? parsed.resolvedReviewMap
           : {},
       checkins: sanitizeCheckins(parsed.checkins),
+      adaptiveProfile: sanitizeAdaptiveProfile(parsed.adaptiveProfile),
     };
   } catch {
     return initial;
@@ -560,6 +739,10 @@ export function loadActiveDrillDraft(): ActiveDrillDraft | null {
       window.localStorage.removeItem(DRILL_DRAFT_KEY);
       return null;
     }
+    const sanitizedAdaptive =
+      parsed.mode === 'adaptive'
+        ? sanitizeAdaptiveSessionState(parsed.adaptiveState)
+        : undefined;
     return {
       mode: parsed.mode as SessionMode,
       stageName: typeof parsed.stageName === 'string' ? parsed.stageName : '心算训练',
@@ -568,6 +751,7 @@ export function loadActiveDrillDraft(): ActiveDrillDraft | null {
       records: parsed.records,
       startedAt: parsed.startedAt,
       savedAt: parsed.savedAt,
+      ...(sanitizedAdaptive ? { adaptiveState: sanitizedAdaptive } : {}),
     };
   } catch {
     return null;
@@ -663,6 +847,7 @@ export function createBackupPayload(
       estimatedLevel: state.estimatedLevel,
       resolvedReviewMap: state.resolvedReviewMap,
       checkins: sanitizeCheckins(state.checkins),
+      adaptiveProfile: sanitizeAdaptiveProfile(state.adaptiveProfile),
       includeApiKeys,
       aiConfig: {
         activeProvider: state.aiConfig.activeProvider,
@@ -743,6 +928,10 @@ export function parseBackupPayload(
       networkProxy: d.settings?.networkProxy
         ? sanitizeNetworkProxy(d.settings.networkProxy)
         : sanitizeNetworkProxy(currentState.settings.networkProxy),
+      adaptivePreferences:
+        d.settings?.adaptivePreferences !== undefined
+          ? sanitizeAdaptivePreferences(d.settings.adaptivePreferences)
+          : sanitizeAdaptivePreferences(currentState.settings.adaptivePreferences),
     },
     aiConfig: nextAiConfig,
     sessions: Array.isArray(d.sessions) ? d.sessions : currentState.sessions,
@@ -776,6 +965,10 @@ export function parseBackupPayload(
       d.checkins !== undefined
         ? sanitizeCheckins(d.checkins)
         : sanitizeCheckins(currentState.checkins),
+    adaptiveProfile:
+      d.adaptiveProfile !== undefined
+        ? sanitizeAdaptiveProfile(d.adaptiveProfile)
+        : sanitizeAdaptiveProfile(currentState.adaptiveProfile),
   };
 }
 

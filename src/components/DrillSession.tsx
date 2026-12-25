@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type {
   ActiveDrillDraft,
+  AdaptiveSessionState,
   AttemptRecord,
   InputEventKind,
   InputStep,
@@ -19,11 +20,18 @@ import type {
   SessionRecord,
   TagId,
 } from '../types/numa';
+import {
+  ADAPTIVE_PHASE_LABELS,
+  buildAdaptiveSessionSummary,
+  difficultyToEquivalentLevel,
+  stepAdaptiveSession,
+} from '../engine/adaptiveEngine';
 import { isAnswerExactMatch } from '../engine/mathEngine';
 import {
   classifyErrorPattern,
   ERROR_PATTERN_LABELS,
   formatInputPathTrace,
+  type TagPerformance,
 } from '../engine/analytics';
 import { TAG_CATALOG } from '../engine/tagCatalog';
 import { playFeedbackTone, setAudioKeepAlive } from '../engine/sound';
@@ -40,6 +48,14 @@ export interface ActiveDrillConfig {
   initialIndex?: number;
   initialRecords?: AttemptRecord[];
   initialStartedAt?: number;
+  adaptive?: {
+    initialState: AdaptiveSessionState;
+    tagStats: TagPerformance[];
+  };
+}
+
+export interface SessionCompleteMeta {
+  adaptiveConqueredPeak?: number;
 }
 
 interface DrillSessionProps {
@@ -47,7 +63,7 @@ interface DrillSessionProps {
   autoJudge: boolean;
   soundFeedback: boolean;
   onToggleAutoJudge: () => void;
-  onComplete: (session: SessionRecord) => void;
+  onComplete: (session: SessionRecord, meta?: SessionCompleteMeta) => void;
   onExit: () => void;
   onRestart: () => void;
   onGoToPlanDiagnosis: () => void;
@@ -71,6 +87,11 @@ export function DrillSession({
   onOpenCoachForTag,
   onDraftChange,
 }: DrillSessionProps) {
+  const [questions, setQuestions] = useState<Question[]>(() => config.questions);
+  const [adaptiveState, setAdaptiveState] =
+    useState<AdaptiveSessionState | null>(
+      () => config.adaptive?.initialState ?? null
+    );
   const [index, setIndex] = useState(() => config.initialIndex ?? 0);
   const [input, setInput] = useState('');
   const [feedback, setFeedback] = useState<FeedbackState>('idle');
@@ -92,9 +113,13 @@ export function DrillSession({
   const inputStepsRef = useRef<InputStep[]>([]);
   const firstKeyMsRef = useRef<number | null>(null);
 
-  const currentQuestion = config.questions[index];
-  const total = config.questions.length;
+  const currentQuestion = questions[index];
+  const total = questions.length;
 
+  const questionsRef = useRef(questions);
+  questionsRef.current = questions;
+  const adaptiveStateRef = useRef(adaptiveState);
+  adaptiveStateRef.current = adaptiveState;
   const inputRef = useRef(input);
   inputRef.current = input;
   const recordsRef = useRef(records);
@@ -113,6 +138,8 @@ export function DrillSession({
   configRef.current = config;
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
   const onDraftChangeRef = useRef(onDraftChange);
   onDraftChangeRef.current = onDraftChange;
 
@@ -144,6 +171,15 @@ export function DrillSession({
 
   // Reset or restore state when config changes (e.g. restart or draft hydration)
   useEffect(() => {
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setQuestions(config.questions);
+    questionsRef.current = config.questions;
+    const initAdaptive = config.adaptive?.initialState ?? null;
+    setAdaptiveState(initAdaptive);
+    adaptiveStateRef.current = initAdaptive;
     setIndex(config.initialIndex ?? 0);
     setInput('');
     setFeedback('idle');
@@ -169,19 +205,20 @@ export function DrillSession({
       onDraftChange(null);
       return;
     }
-    if (config.questions.length === 0 || index >= config.questions.length) {
+    if (questions.length === 0 || index >= questions.length) {
       return;
     }
     onDraftChange({
       mode: config.mode,
       stageName: config.stageName,
-      questions: config.questions,
+      questions,
       index,
       records,
       startedAt: sessionStartRef.current,
       savedAt: Date.now(),
+      ...(config.mode === 'adaptive' && adaptiveState ? { adaptiveState } : {}),
     });
-  }, [config, finishedSession, index, onDraftChange, records]);
+  }, [adaptiveState, config.mode, config.stageName, finishedSession, index, onDraftChange, questions, records]);
 
   // Live per-question timer updated directly via DOM ref (zero React re-renders per tick)
   useEffect(() => {
@@ -312,10 +349,47 @@ export function DrillSession({
           : {
               errorPattern: classifyErrorPattern(
                 submittedInput,
-                activeQuestion.answer
+                activeQuestion.answer,
+                activeQuestion.expression
               ),
             }),
+        ...(typeof activeQuestion.difficulty === 'number'
+          ? { difficulty: activeQuestion.difficulty }
+          : {}),
+        ...(typeof activeQuestion.intensity === 'number'
+          ? { intensity: activeQuestion.intensity }
+          : {}),
+        ...(activeQuestion.adaptivePhase
+          ? { adaptivePhase: activeQuestion.adaptivePhase }
+          : {}),
       };
+
+      const isAdaptiveRun =
+        configRef.current.mode === 'adaptive' && adaptiveStateRef.current !== null;
+      let adaptiveDone = false;
+      let nextAdaptiveSummary: SessionRecord['adaptiveSummary'];
+      let nextAdaptivePeak: number | undefined;
+
+      if (isAdaptiveRun && adaptiveStateRef.current) {
+        const stepRes = stepAdaptiveSession(
+          adaptiveStateRef.current,
+          attempt,
+          configRef.current.adaptive?.tagStats ?? []
+        );
+        attempt.adaptiveFeeling = stepRes.feeling;
+        adaptiveStateRef.current = stepRes.nextState;
+        nextAdaptivePeak = stepRes.nextState.sessionConqueredPeak;
+        setAdaptiveState(stepRes.nextState);
+        if (stepRes.nextQuestion) {
+          const appended = [...questionsRef.current, stepRes.nextQuestion];
+          questionsRef.current = appended;
+          totalRef.current = appended.length;
+          setQuestions(appended);
+        } else {
+          adaptiveDone = true;
+          nextAdaptiveSummary = buildAdaptiveSessionSummary(stepRes.nextState);
+        }
+      }
 
       const nextRecords = [...recordsRef.current, attempt];
       recordsRef.current = nextRecords;
@@ -326,8 +400,12 @@ export function DrillSession({
 
       const delay = isCorrect ? 150 : 680;
       timerRef.current = window.setTimeout(() => {
-        const totalQuestions = totalRef.current;
-        if (currentIdx + 1 >= totalQuestions) {
+        timerRef.current = null;
+        const shouldFinish = isAdaptiveRun
+          ? adaptiveDone
+          : currentIdx + 1 >= totalRef.current;
+        if (shouldFinish) {
+          const totalQuestions = nextRecords.length;
           const correctCount = nextRecords.filter((r) => r.isCorrect).length;
           const sumMs = nextRecords.reduce((s, r) => s + r.durationMs, 0);
           const completed: SessionRecord = {
@@ -341,10 +419,16 @@ export function DrillSession({
             accuracy: totalQuestions > 0 ? correctCount / totalQuestions : 0,
             avgMs: totalQuestions > 0 ? Math.round(sumMs / totalQuestions) : 0,
             records: nextRecords,
+            ...(nextAdaptiveSummary
+              ? { adaptiveSummary: nextAdaptiveSummary }
+              : {}),
           };
           onDraftChangeRef.current?.(null);
           setFinishedSession(completed);
-          onCompleteRef.current(completed);
+          onCompleteRef.current(
+            completed,
+            isAdaptiveRun ? { adaptiveConqueredPeak: nextAdaptivePeak } : undefined
+          );
         } else {
           inputStepsRef.current = [];
           firstKeyMsRef.current = null;
@@ -358,6 +442,48 @@ export function DrillSession({
     },
     [recordStep]
   );
+
+  const handleFinishEndless = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const finalRecords = recordsRef.current;
+    if (finalRecords.length === 0) {
+      onDraftChangeRef.current?.(null);
+      onExitRef.current();
+      return;
+    }
+    const totalQuestions = finalRecords.length;
+    const correctCount = finalRecords.filter((r) => r.isCorrect).length;
+    const sumMs = finalRecords.reduce((s, r) => s + r.durationMs, 0);
+    const activeAdaptive = adaptiveStateRef.current;
+    const adaptiveSummary = activeAdaptive
+      ? buildAdaptiveSessionSummary(activeAdaptive)
+      : undefined;
+    const completed: SessionRecord = {
+      id: sessionIdRef.current,
+      mode: configRef.current.mode,
+      stageName: configRef.current.stageName,
+      startedAt: sessionStartRef.current,
+      finishedAt: Date.now(),
+      totalQuestions,
+      correctCount,
+      accuracy: totalQuestions > 0 ? correctCount / totalQuestions : 0,
+      avgMs: totalQuestions > 0 ? Math.round(sumMs / totalQuestions) : 0,
+      records: finalRecords,
+      ...(adaptiveSummary ? { adaptiveSummary } : {}),
+    };
+    lockedRef.current = false;
+    onDraftChangeRef.current?.(null);
+    setFinishedSession(completed);
+    onCompleteRef.current(
+      completed,
+      activeAdaptive
+        ? { adaptiveConqueredPeak: activeAdaptive.sessionConqueredPeak }
+        : undefined
+    );
+  }, []);
 
   const handleDigit = useCallback(
     (digit: string) => {
@@ -598,6 +724,134 @@ export function DrillSession({
                 </div>
               </div>
 
+              {finishedSession.mode === 'adaptive' &&
+                finishedSession.adaptiveSummary && (() => {
+                  const s = finishedSession.adaptiveSummary;
+                  const pts = finishedSession.records.map((r, i) => ({
+                    idx: i,
+                    d:
+                      typeof r.difficulty === 'number' && Number.isFinite(r.difficulty)
+                        ? r.difficulty
+                        : s.startRating,
+                    ok: r.isCorrect,
+                  }));
+                  const allVals = [...pts.map((p) => p.d), s.startRating, s.endRating];
+                  const minD = Math.max(0, Math.floor(Math.min(...allVals) - 4));
+                  const maxD = Math.min(100, Math.ceil(Math.max(...allVals) + 4));
+                  const rangeD = Math.max(8, maxD - minD);
+                  const w = 280;
+                  const h = 68;
+                  const padX = 10;
+                  const padY = 8;
+                  const toX = (i: number) =>
+                    pts.length <= 1
+                      ? w / 2
+                      : padX + (i / (pts.length - 1)) * (w - padX * 2);
+                  const toY = (d: number) =>
+                    padY + ((maxD - d) / rangeD) * (h - padY * 2);
+                  const linePath = pts
+                    .map((p, i) => `${i === 0 ? 'M' : 'L'}${toX(i).toFixed(1)},${toY(p.d).toFixed(1)}`)
+                    .join(' ');
+                  const baseY = toY(s.startRating).toFixed(1);
+                  return (
+                    <div className="numa-surface p-3.5 rounded-2xl space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
+                          心流难度轨迹
+                        </span>
+                        {s.newHighReached ? (
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/12 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                            刷新历史新高
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-md bg-[#2563EB]/10 dark:bg-[#3B82F6]/18 text-[10.5px] font-semibold font-num text-[#2563EB] dark:text-[#60A5FA]">
+                            D{Math.round(s.endRating)} · {difficultyToEquivalentLevel(s.endRating)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="rounded-xl bg-[#F4F5F8] dark:bg-white/[0.04] px-2 py-1.5">
+                          <div className="text-[10.5px] text-[#71717A] dark:text-[#A1A1AA]">
+                            稳态能力
+                          </div>
+                          <div className="mt-0.5 text-xs font-semibold font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
+                            D{Math.round(s.startRating)}→D{Math.round(s.endRating)}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-[#F4F5F8] dark:bg-white/[0.04] px-2 py-1.5">
+                          <div className="text-[10.5px] text-[#71717A] dark:text-[#A1A1AA]">
+                            本局峰值
+                          </div>
+                          <div className="mt-0.5 text-xs font-semibold font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
+                            D{Math.round(s.peakDifficulty)}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-[#F4F5F8] dark:bg-white/[0.04] px-2 py-1.5">
+                          <div className="text-[10.5px] text-[#71717A] dark:text-[#A1A1AA]">
+                            冲高表现
+                          </div>
+                          <div className="mt-0.5 text-xs font-semibold font-num tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
+                            {s.challengeCount > 0
+                              ? `${s.challengeCorrect}/${s.challengeCount}`
+                              : '蓄力中'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {pts.length > 0 && (
+                        <div className="rounded-xl bg-[#F4F5F8] dark:bg-white/[0.03] px-2.5 py-2">
+                          <div className="flex items-center justify-between text-[10px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA] mb-1">
+                            <span>区间 D{minD}–D{maxD}</span>
+                            <span>虚线：起步稳态 D{Math.round(s.startRating)}</span>
+                          </div>
+                          <svg
+                            viewBox={`0 0 ${w} ${h}`}
+                            className="w-full h-[68px] overflow-visible"
+                            role="img"
+                            aria-label="本局逐题难度变化曲线"
+                          >
+                            <line
+                              x1={padX}
+                              y1={baseY}
+                              x2={w - padX}
+                              y2={baseY}
+                              stroke="currentColor"
+                              className="text-[#A1A1AA]/55 dark:text-[#52525B]"
+                              strokeDasharray="3 3"
+                              strokeWidth="1"
+                            />
+                            {pts.length > 1 && (
+                              <path
+                                d={linePath}
+                                fill="none"
+                                stroke="currentColor"
+                                className="text-[#2563EB] dark:text-[#60A5FA]"
+                                strokeWidth="1.8"
+                                strokeLinejoin="round"
+                                strokeLinecap="round"
+                              />
+                            )}
+                            {pts.map((p) => (
+                              <circle
+                                key={p.idx}
+                                cx={toX(p.idx)}
+                                cy={toY(p.d)}
+                                r={pts.length > 28 ? 2.1 : 2.8}
+                                className={
+                                  p.ok
+                                    ? 'fill-emerald-500'
+                                    : 'fill-rose-500'
+                                }
+                              />
+                            ))}
+                          </svg>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
               {/* Input Habit Summary Strip */}
               <div className="numa-surface p-3.5 rounded-2xl space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
@@ -836,7 +1090,35 @@ export function DrillSession({
   }
 
   // ────────── Active Drill Screen ──────────
-  const progressPct = total > 0 ? Math.round((index / total) * 100) : 0;
+  const isAdaptive = config.mode === 'adaptive' && adaptiveState !== null;
+  const isEndless = isAdaptive && adaptiveState.targetCount === null;
+  const activePhase = currentQuestion?.adaptivePhase ?? adaptiveState?.phase ?? 'climb';
+  const phaseBarColor =
+    activePhase === 'challenge'
+      ? 'bg-amber-500'
+      : activePhase === 'breather' || activePhase === 'recovery' || activePhase === 'finish'
+        ? 'bg-emerald-500'
+        : 'bg-[#2563EB] dark:bg-[#3B82F6]';
+  const phaseTextColor =
+    activePhase === 'challenge'
+      ? 'text-amber-600 dark:text-amber-400'
+      : activePhase === 'breather' || activePhase === 'recovery' || activePhase === 'finish'
+        ? 'text-emerald-600 dark:text-emerald-400'
+        : 'text-[#2563EB] dark:text-[#60A5FA]';
+  const progressPct = isAdaptive
+    ? Math.round(
+        Math.max(
+          4,
+          Math.min(100, currentQuestion?.difficulty ?? adaptiveState.currentTargetD)
+        )
+      )
+    : total > 0
+      ? Math.round((index / total) * 100)
+      : 0;
+  const displayTotal =
+    isAdaptive && adaptiveState.targetCount !== null
+      ? adaptiveState.targetCount
+      : total;
   const tagInfo = currentQuestion
     ? TAG_CATALOG[currentQuestion.primaryTag]
     : null;
@@ -849,21 +1131,34 @@ export function DrillSession({
       {/* Top Bar */}
       <header className="shrink-0 relative z-10 pt-safe-bar">
         <div className="flex items-center justify-between px-4 h-13">
-          <button
-            type="button"
-            onClick={onExit}
-            className="min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
-            aria-label="退出本次训练"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          {isEndless && records.length > 0 ? (
+            <button
+              type="button"
+              onClick={handleFinishEndless}
+              className="min-h-[34px] px-2.5 -ml-1 rounded-lg border border-[#E4E4E7] dark:border-white/[0.1] bg-white/90 dark:bg-[#141418] text-[11px] font-medium text-[#09090B] dark:text-[#FAFAFA] flex items-center justify-center numa-press shrink-0"
+              aria-label="结束无尽训练并查看结算"
+            >
+              结束结算
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onExit}
+              className="min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
+              aria-label="退出本次训练"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
 
           <div className="flex flex-col items-center min-w-0 px-2">
             <span className="text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] truncate max-w-[190px]">
               {config.stageName}
             </span>
             <span className="text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
-              {index + 1} / {total}
+              {isEndless
+                ? `第 ${index + 1} 题 · 已答 ${records.length}`
+                : `${index + 1} / ${displayTotal}`}
             </span>
           </div>
 
@@ -876,10 +1171,10 @@ export function DrillSession({
           </div>
         </div>
 
-        {/* Luminous Hairline Progress Bar */}
+        {/* Luminous Hairline Progress / Adaptive Intensity Bar */}
         <div className="w-full h-[2px] bg-[#E4E4E7] dark:bg-white/[0.08]">
           <div
-            className="numa-progress-fill h-full bg-[#2563EB] dark:bg-[#3B82F6]"
+            className={`numa-progress-fill h-full ${isAdaptive ? phaseBarColor : 'bg-[#2563EB] dark:bg-[#3B82F6]'}`}
             style={{ width: `${progressPct}%` }}
           />
         </div>
@@ -893,10 +1188,18 @@ export function DrillSession({
             className="relative z-10 w-full flex flex-col items-center numa-question-in"
           >
             {/* Clean Unboxed Metadata Line */}
-            <div className="flex items-center gap-2 text-xs text-[#71717A] dark:text-[#A1A1AA]">
+            <div className="flex items-center flex-wrap justify-center gap-x-2 gap-y-0.5 text-xs text-[#71717A] dark:text-[#A1A1AA]">
               <span className="font-num">{currentQuestion.level}</span>
               <span aria-hidden="true">·</span>
               <span>{tagInfo?.label ?? currentQuestion.primaryTag}</span>
+              {isAdaptive && typeof currentQuestion.difficulty === 'number' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className={`font-medium font-num tabular-nums ${phaseTextColor}`}>
+                    D{Math.round(currentQuestion.difficulty)} · {ADAPTIVE_PHASE_LABELS[activePhase]}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <button
                 type="button"

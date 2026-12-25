@@ -1,7 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  Activity,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Flame,
   Layers,
@@ -10,9 +13,15 @@ import {
   RotateCcw,
   Sun,
   SunMoon,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
+  AdaptivePace,
+  AdaptivePreferences,
+  AdaptiveProfile,
+  AdaptiveScope,
+  AdaptiveSessionLength,
   AIStagePlan,
   LevelId,
   ResolvedTheme,
@@ -20,6 +29,11 @@ import type {
   TagId,
   ThemePreference,
 } from '../types/numa';
+import {
+  ADAPTIVE_PACE_CONFIG,
+  ADAPTIVE_SCOPE_META,
+  difficultyToEquivalentLevel,
+} from '../engine/adaptiveEngine';
 import { LEVEL_CATALOG, TAG_CATALOG } from '../engine/tagCatalog';
 import type { TagPerformance, TodayProgress } from '../engine/analytics';
 import { ListPager, useAutoPageSize, usePagination } from './ListPager';
@@ -39,10 +53,14 @@ interface TrainViewProps {
   reviewQueue: ReviewItem[];
   tagStats: TagPerformance[];
   hasAnyHistory: boolean;
+  adaptiveProfile: AdaptiveProfile;
+  adaptivePreferences: AdaptivePreferences;
   onToggleTheme: () => void;
   onSetQuestionCount: (count: number) => void;
+  onUpdateAdaptivePreferences: (patch: Partial<AdaptivePreferences>) => void;
   onStartPlacement: () => void;
   onStartPlanDrill: () => void;
+  onStartAdaptiveDrill: () => void;
   onStartReviewDrill: () => void;
   onStartLevelDrill: (level: LevelId) => void;
   onStartTagDrill: (tag: TagId, count: number) => void;
@@ -53,6 +71,21 @@ type TrainSubTab = 'focus' | 'levels';
 const TRAIN_PAGES: TrainSubTab[] = ['focus', 'levels'];
 const COUNT_ITEMS = [
   { id: '10', label: '10题' },
+  { id: '15', label: '15题' },
+  { id: '20', label: '20题' },
+];
+const ADAPTIVE_SCOPE_ITEMS: { id: AdaptiveScope; label: string }[] = [
+  { id: 'all', label: '全范围' },
+  { id: 'integer', label: '仅整数' },
+  { id: 'decimal_plus', label: '含小数' },
+];
+const ADAPTIVE_PACE_ITEMS: { id: AdaptivePace; label: string }[] = [
+  { id: 'gentle', label: '温和护心' },
+  { id: 'balanced', label: '标准心流' },
+  { id: 'ambitious', label: '积极冲高' },
+];
+const ADAPTIVE_LENGTH_ITEMS: { id: string; label: string }[] = [
+  { id: 'endless', label: '无尽心流' },
   { id: '15', label: '15题' },
   { id: '20', label: '20题' },
 ];
@@ -86,16 +119,21 @@ export function TrainView({
   reviewQueue,
   tagStats,
   hasAnyHistory,
+  adaptiveProfile,
+  adaptivePreferences,
   onToggleTheme,
   onSetQuestionCount,
+  onUpdateAdaptivePreferences,
   onStartPlacement,
   onStartPlanDrill,
+  onStartAdaptiveDrill,
   onStartReviewDrill,
   onStartLevelDrill,
   onStartTagDrill,
   onStartWeakTagsDrill,
 }: TrainViewProps) {
   const [subTab, setSubTab] = useState<TrainSubTab>('focus');
+  const [adaptiveDrawerOpen, setAdaptiveDrawerOpen] = useState(false);
 
   const themeTitle =
     themePreference === 'system'
@@ -227,7 +265,7 @@ export function TrainView({
           onChange={setSubTab}
           items={[
             { id: 'focus', label: '今日专注', icon: Zap },
-            { id: 'levels', label: '阶梯自由练', icon: Layers },
+            { id: 'levels', label: '自由练', icon: Layers },
           ]}
         />
       </div>
@@ -643,20 +681,83 @@ export function TrainView({
           },
           {
             key: 'levels',
-            render: () => (
+            render: () => {
+              const eqLevel = difficultyToEquivalentLevel(adaptiveProfile.skillRating);
+              const paceCfg = ADAPTIVE_PACE_CONFIG[adaptivePreferences.pace];
+              const scopeMeta = ADAPTIVE_SCOPE_META[adaptivePreferences.scope];
+              const lengthChip =
+                adaptivePreferences.sessionLength === 'endless'
+                  ? '无尽'
+                  : `${adaptivePreferences.sessionLength}题`;
+              const startBtnLabel =
+                adaptivePreferences.sessionLength === 'endless'
+                  ? '开始无尽练'
+                  : `开始 ${adaptivePreferences.sessionLength} 题`;
+              return (
               <>
-                {/* Top Control Bar */}
-                <section className="shrink-0 numa-surface rounded-2xl px-3.5 py-2 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
-                      L1–L6 阶梯自由练
+                {/* Smart Adaptive Flow Hero Card */}
+                <section className="shrink-0 numa-surface-hero rounded-2xl numa-card-pad-sm space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <Activity className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+                        <span className="text-[13px] font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
+                          智能心流自由练
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[10.5px] text-[#71717A] dark:text-[#A1A1AA] truncate numa-hide-short">
+                        波浪式动态调难，简单上强度、吃力减难度
+                      </p>
                     </div>
-                    <div className="text-[10.5px] text-[#71717A] dark:text-[#A1A1AA] truncate numa-hide-short">
-                      智能倾角加权弱项
+                    <div className="flex items-center gap-1.5 shrink-0 font-num tabular-nums">
+                      <span className="px-2 py-0.5 rounded-md bg-[#2563EB]/10 dark:bg-[#3B82F6]/20 text-[10.5px] font-semibold text-[#2563EB] dark:text-[#60A5FA]">
+                        D{Math.round(adaptiveProfile.skillRating)} · {eqLevel}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-[#F4F5F8] dark:bg-white/[0.06] text-[10.5px] font-medium text-[#52525B] dark:text-[#A1A1AA]">
+                        {adaptiveProfile.totalQuestions > 0
+                          ? `新高 D${Math.round(adaptiveProfile.peakRating)}`
+                          : '自动定锚'}
+                      </span>
                     </div>
                   </div>
 
-                  <div className="w-[148px] shrink-0" data-no-swipe="true">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAdaptiveDrawerOpen(true)}
+                      data-no-swipe="true"
+                      className="flex-1 min-w-0 numa-btn-h-sm rounded-xl border border-[#E4E4E7] dark:border-white/[0.1] bg-[#F4F5F8]/80 dark:bg-white/[0.04] px-2.5 flex items-center justify-between gap-1 text-[11px] font-medium text-[#3F3F46] dark:text-[#D4D4D8] numa-press"
+                      aria-label="调整智能心流自由练参数"
+                    >
+                      <span className="truncate">
+                        {scopeMeta.shortLabel} · {paceCfg.label} · {lengthChip}
+                      </span>
+                      <ChevronDown className="w-3.5 h-3.5 text-[#71717A] shrink-0" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onStartAdaptiveDrill}
+                      className="shrink-0 numa-btn-primary numa-btn-h-sm px-3.5 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-xs font-medium inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>{startBtnLabel}</span>
+                    </button>
+                  </div>
+                </section>
+
+                {/* Manual Level Selection Header Bar */}
+                <section className="shrink-0 px-0.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-[#52525B] dark:text-[#A1A1AA] truncate">
+                      L1–L6 手动选阶
+                    </span>
+                    <span className="text-[10px] text-[#71717A] dark:text-[#71717A] truncate numa-hide-short">
+                      弱项倾角加权
+                    </span>
+                  </div>
+
+                  <div className="w-[144px] shrink-0" data-no-swipe="true">
                     <SegmentedPager
                       size="sm"
                       ariaLabel="自由练每组题量"
@@ -668,7 +769,7 @@ export function TrainView({
                 </section>
 
                 {/* Full-Viewport 2x3 Level Grid */}
-                <section className="flex-1 min-h-[288px] grid grid-cols-2 grid-rows-3 gap-2.5">
+                <section className="flex-1 min-h-[240px] grid grid-cols-2 grid-rows-3 gap-2">
                   {LEVEL_CATALOG.map((lvl) => {
                     const isCurrentLevel =
                       placementCompleted && lvl.id === estimatedLevel;
@@ -708,14 +809,14 @@ export function TrainView({
                             <ChevronRight className="w-3.5 h-3.5 text-[#A1A1AA] group-hover:translate-x-0.5 transition-transform shrink-0" />
                           </div>
 
-                          <div className="mt-1.5 text-[13px] font-semibold leading-snug text-[#09090B] dark:text-[#FAFAFA] truncate">
+                          <div className="mt-1 text-[12.5px] font-semibold leading-snug text-[#09090B] dark:text-[#FAFAFA] truncate">
                             {lvl.title}
                           </div>
                           <div className="mt-0.5 text-[10.5px] leading-snug text-[#71717A] dark:text-[#A1A1AA] line-clamp-2 numa-hide-short">
                             {lvl.subtitle}
                           </div>
 
-                          <div className="mt-2 flex items-center gap-1 flex-wrap numa-hide-short">
+                          <div className="mt-1.5 flex items-center gap-1 flex-wrap numa-hide-short">
                             {LEVEL_PREVIEW_TAGS[lvl.id].map((tagId) => (
                               <span
                                 key={tagId}
@@ -769,7 +870,7 @@ export function TrainView({
                     onClick={() =>
                       onStartWeakTagsDrill(topWeakTags.map((t) => t.tag))
                     }
-                    className="shrink-0 numa-surface w-full rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs numa-press"
+                    className="shrink-0 numa-surface w-full rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-xs numa-press"
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <RotateCcw className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
@@ -792,7 +893,7 @@ export function TrainView({
                   <button
                     type="button"
                     onClick={onStartPlacement}
-                    className="shrink-0 numa-surface w-full rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs numa-press"
+                    className="shrink-0 numa-surface w-full rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-xs numa-press"
                   >
                     <span className="text-[#71717A] dark:text-[#A1A1AA]">
                       不确定从哪一阶开始？
@@ -804,10 +905,138 @@ export function TrainView({
                   </button>
                 )}
               </>
-            ),
+              );
+            },
           },
         ]}
       />
+
+      {/* Adaptive Flow Drill Parameters Bottom Drawer */}
+      {adaptiveDrawerOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px] numa-view-in"
+            onClick={() => setAdaptiveDrawerOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="心流自由练设置"
+              className="w-full max-w-md rounded-t-3xl bg-white dark:bg-[#111115] border-t border-x border-[#E4E4E7] dark:border-white/[0.1] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3.5 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                  心流自由练设置
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAdaptiveDrawerOpen(false)}
+                  aria-label="关闭抽屉"
+                  className="w-7 h-7 rounded-lg bg-[#F4F5F8] dark:bg-white/[0.06] flex items-center justify-center text-[#52525B] dark:text-[#A1A1AA] numa-press"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Scope */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium text-[#52525B] dark:text-[#A1A1AA]">
+                    题型范围
+                  </span>
+                  <span className="font-num text-[#71717A] dark:text-[#A1A1AA]">
+                    {ADAPTIVE_SCOPE_META[adaptivePreferences.scope].rangeText}
+                  </span>
+                </div>
+                <SegmentedPager
+                  size="sm"
+                  ariaLabel="智能自由练题型范围"
+                  items={ADAPTIVE_SCOPE_ITEMS}
+                  value={adaptivePreferences.scope}
+                  onChange={(scope) => onUpdateAdaptivePreferences({ scope })}
+                />
+              </div>
+
+              {/* Pace */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium text-[#52525B] dark:text-[#A1A1AA]">
+                    节奏档位
+                  </span>
+                  <span className="text-[#2563EB] dark:text-[#60A5FA] font-medium">
+                    {ADAPTIVE_PACE_CONFIG[adaptivePreferences.pace].label}
+                  </span>
+                </div>
+                <SegmentedPager
+                  size="sm"
+                  ariaLabel="智能自由练节奏档位"
+                  items={ADAPTIVE_PACE_ITEMS}
+                  value={adaptivePreferences.pace}
+                  onChange={(pace) => onUpdateAdaptivePreferences({ pace })}
+                />
+                <p className="text-[11px] leading-relaxed text-[#71717A] dark:text-[#A1A1AA]">
+                  {ADAPTIVE_PACE_CONFIG[adaptivePreferences.pace].shortDesc}
+                </p>
+              </div>
+
+              {/* Session Length */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium text-[#52525B] dark:text-[#A1A1AA]">
+                    训练局制
+                  </span>
+                  <span className="text-[#71717A] dark:text-[#A1A1AA]">
+                    {adaptivePreferences.sessionLength === 'endless'
+                      ? '随时点击左上角结算'
+                      : '含自信收尾'}
+                  </span>
+                </div>
+                <SegmentedPager
+                  size="sm"
+                  ariaLabel="智能自由练局制"
+                  items={ADAPTIVE_LENGTH_ITEMS}
+                  value={String(adaptivePreferences.sessionLength)}
+                  onChange={(val) => {
+                    const sessionLength: AdaptiveSessionLength =
+                      val === 'endless' ? 'endless' : val === '15' ? 15 : 20;
+                    onUpdateAdaptivePreferences({ sessionLength });
+                  }}
+                />
+              </div>
+
+              {/* Profile Snapshot */}
+              <div className="pt-2 border-t border-[#EAEAEA]/80 dark:border-white/[0.06] flex items-center justify-between text-[11px] font-num tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
+                <span>
+                  稳态 D{Math.round(adaptiveProfile.skillRating)}（
+                  {difficultyToEquivalentLevel(adaptiveProfile.skillRating)}）
+                </span>
+                <span>
+                  新高 D{Math.round(adaptiveProfile.peakRating)} · 已练{' '}
+                  {adaptiveProfile.totalQuestions} 题
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAdaptiveDrawerOpen(false);
+                  onStartAdaptiveDrill();
+                }}
+                className="numa-btn-primary numa-btn-h w-full rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-sm font-medium flex items-center justify-center gap-2"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>
+                  {adaptivePreferences.sessionLength === 'endless'
+                    ? '立即开始无尽心流'
+                    : `立即开始 ${adaptivePreferences.sessionLength} 题心流`}
+                </span>
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

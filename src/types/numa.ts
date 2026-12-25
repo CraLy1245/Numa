@@ -31,6 +31,85 @@ export type TagId =
   | 'mixed_int_dec_mul_div'
   | 'mixed_two_step';
 
+export type AdaptiveScope = 'all' | 'integer' | 'decimal_plus';
+
+export type AdaptivePace = 'gentle' | 'balanced' | 'ambitious';
+
+export type AdaptiveSessionLength = 'endless' | 15 | 20;
+
+export type AdaptivePhase =
+  | 'warmup'
+  | 'climb'
+  | 'challenge'
+  | 'breather'
+  | 'recovery'
+  | 'finish';
+
+export type AdaptiveAttemptFeeling =
+  | 'breezy'
+  | 'flow'
+  | 'strained'
+  | 'struggling';
+
+export interface AdaptivePreferences {
+  scope: AdaptiveScope;
+  pace: AdaptivePace;
+  sessionLength: AdaptiveSessionLength;
+}
+
+export interface AdaptiveProfile {
+  skillRating: number; // 0..100 continuous steady-state rating
+  uncertainty: number; // higher when cold-starting or rusty
+  peakRating: number; // highest conquered steady/challenge rating
+  totalQuestions: number;
+  sessionCount: number;
+  updatedAt: number;
+}
+
+export interface AdaptiveSessionSummary {
+  scope: AdaptiveScope;
+  pace: AdaptivePace;
+  isEndless: boolean;
+  startRating: number;
+  endRating: number;
+  peakDifficulty: number;
+  previousPeakRating: number;
+  newHighReached: boolean;
+  challengeCount: number;
+  challengeCorrect: number;
+  recoveryCount: number;
+}
+
+export interface AdaptiveSessionState {
+  scope: AdaptiveScope;
+  pace: AdaptivePace;
+  targetCount: number | null; // null = endless flow mode
+  startRating: number;
+  skillRating: number;
+  uncertainty: number;
+  previousPeakRating: number;
+  sessionPeakDifficulty: number;
+  sessionConqueredPeak: number;
+  currentTargetD: number;
+  currentIntensity: number;
+  phase: AdaptivePhase;
+  phaseStep: number;
+  waveIndex: number;
+  momentum: number; // smoothed EMA performance (-1..1)
+  consecutiveEasy: number;
+  consecutiveBreezy: number;
+  consecutiveStruggle: number;
+  breatherRemaining: number;
+  recentFeelings: AdaptiveAttemptFeeling[];
+  recentTags: TagId[];
+  recentCanonicalKeys: string[];
+  questionsAnswered: number;
+  challengeCount: number;
+  challengeCorrect: number;
+  recoveryCount: number;
+  lastAdjustmentLabel: string;
+}
+
 export interface Question {
   id: string;
   expression: string;
@@ -39,6 +118,9 @@ export interface Question {
   primaryTag: TagId;
   tags: string[];
   hasDecimal: boolean;
+  difficulty?: number;
+  intensity?: number;
+  adaptivePhase?: AdaptivePhase;
 }
 
 export type InputEventKind = 'digit' | 'decimal' | 'backspace' | 'clear' | 'submit';
@@ -78,9 +160,19 @@ export interface AttemptRecord {
   selfCorrected?: boolean;
   submitMode?: 'auto' | 'manual';
   errorPattern?: ErrorPatternId;
+  difficulty?: number;
+  intensity?: number;
+  adaptivePhase?: AdaptivePhase;
+  adaptiveFeeling?: AdaptiveAttemptFeeling;
 }
 
-export type SessionMode = 'placement' | 'plan' | 'level' | 'mistakes' | 'review';
+export type SessionMode =
+  | 'placement'
+  | 'plan'
+  | 'level'
+  | 'mistakes'
+  | 'review'
+  | 'adaptive';
 
 export type ReviewReason = 'wrong' | 'slow' | 'both';
 
@@ -113,6 +205,7 @@ export interface SessionRecord {
   accuracy: number; // 0 to 1
   avgMs: number;
   records: AttemptRecord[];
+  adaptiveSummary?: AdaptiveSessionSummary;
 }
 
 export interface TagWeight {
@@ -258,6 +351,7 @@ export interface ActiveDrillDraft {
   records: AttemptRecord[];
   startedAt: number;
   savedAt: number;
+  adaptiveState?: AdaptiveSessionState;
 }
 
 export interface AIConfig {
@@ -284,6 +378,7 @@ export interface AppSettings {
   soundFeedback: boolean;
   defaultQuestionCount: number;
   networkProxy?: NetworkProxySettings;
+  adaptivePreferences?: AdaptivePreferences;
 }
 
 export interface DailyCheckinRecord {
@@ -304,6 +399,7 @@ export interface NumaState {
   estimatedLevel: LevelId;
   resolvedReviewMap: Record<string, number>;
   checkins?: Record<string, DailyCheckinRecord>;
+  adaptiveProfile?: AdaptiveProfile;
 }
 
 export interface NumaBackupPayload {
