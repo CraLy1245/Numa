@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import type {
   AdaptivePreferences,
   AppSettings,
@@ -158,11 +158,24 @@ export default function App() {
 
   const [diagnosisLoading, setDiagnosisLoading] = useState(false);
   const [diagnosisError, setDiagnosisError] = useState<string | null>(null);
-  const [diagnosisNotice, setDiagnosisNotice] = useState<string | null>(null);
+  const [diagnosisToast, setDiagnosisToast] = useState<{
+    kind: 'success' | 'error';
+    title: string;
+    detail: string;
+  } | null>(null);
   const [verifyingModel, setVerifyingModel] = useState(false);
   const diagnosisInFlightRef = useRef(false);
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  useEffect(() => {
+    if (!diagnosisToast) return;
+    const delay = diagnosisToast.kind === 'error' ? 5500 : 4000;
+    const timer = window.setTimeout(() => {
+      setDiagnosisToast(null);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [diagnosisToast]);
 
   // Recover records & API config from IndexedDB mirror if WebView localStorage was cleared across installs
   useEffect(() => {
@@ -703,7 +716,7 @@ export default function App() {
       diagnosisInFlightRef.current = true;
       setDiagnosisLoading(true);
       setDiagnosisError(null);
-      setDiagnosisNotice(null);
+      setDiagnosisToast(null);
       const activeProviderAtStart = snap.aiConfig.activeProvider;
 
       try {
@@ -765,15 +778,22 @@ export default function App() {
           typeof result.totalTokens === 'number' && result.totalTokens > 0
             ? ` · ${result.totalTokens} tok`
             : '';
-        setDiagnosisNotice(
-          `${overwriteLatest ? `已覆盖重算${scopeLabel}` : `新${scopeLabel}已就绪`}（${modelLabel}${latencyLabel}${tokenLabel}）`
-        );
+        setDiagnosisToast({
+          kind: 'success',
+          title: overwriteLatest ? `已覆盖重算${scopeLabel}` : `AI ${scopeLabel}已完成`,
+          detail: `${modelLabel}${latencyLabel}${tokenLabel}`,
+        });
       } catch (err) {
-        setDiagnosisError(
+        const message =
           err instanceof Error
             ? err.message
-            : 'AI 诊断请求失败，请检查网络或配置'
-        );
+            : 'AI 诊断请求失败，请检查网络或配置';
+        setDiagnosisError(message);
+        setDiagnosisToast({
+          kind: 'error',
+          title: 'AI 分析失败',
+          detail: message,
+        });
       } finally {
         diagnosisInFlightRef.current = false;
         setDiagnosisLoading(false);
@@ -966,7 +986,7 @@ export default function App() {
   const handleResetAllData = useCallback(() => {
     saveActiveDrillDraft(null);
     setDiagnosisError(null);
-    setDiagnosisNotice(null);
+    setDiagnosisToast(null);
     setCoachError(null);
     hasManualCoachTagRef.current = false;
     setState((prev) => ({
@@ -988,7 +1008,7 @@ export default function App() {
     void clearAllPersistedStorage();
     setActiveDrill(null);
     setDiagnosisError(null);
-    setDiagnosisNotice(null);
+    setDiagnosisToast(null);
     setCoachError(null);
     hasManualCoachTagRef.current = false;
     setState(createInitialState());
@@ -1010,6 +1030,58 @@ export default function App() {
     <div className="h-dvh w-full bg-[#EFEFF2] dark:bg-[#050507] overflow-hidden">
       {/* Mobile Portrait App Shell (max-w-md centered on desktop) */}
       <div className="max-w-md mx-auto h-dvh bg-[#F8F9FB] dark:bg-[#000000] sm:border-x sm:border-[#E4E4E7] sm:dark:border-[#1E1E22] relative flex flex-col overflow-hidden">
+        {diagnosisToast && (
+          <div className="pointer-events-none absolute inset-x-0 top-[max(0.75rem,env(safe-area-inset-top))] z-50 px-4">
+            <div
+              role={diagnosisToast.kind === 'error' ? 'alert' : 'status'}
+              aria-live="polite"
+              className={`pointer-events-auto numa-surface-hero rounded-2xl px-3.5 py-2.5 flex items-start gap-2.5 shadow-xl numa-pop-in border ${
+                diagnosisToast.kind === 'error'
+                  ? '!border-rose-500/40'
+                  : '!border-emerald-500/40'
+              }`}
+            >
+              {diagnosisToast.kind === 'error' ? (
+                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+              )}
+              <div className="flex-1 min-w-0">
+                <div className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                  {diagnosisToast.title}
+                </div>
+                <p className="mt-0.5 text-[11px] leading-snug text-[#71717A] dark:text-[#A1A1AA] line-clamp-2 break-words">
+                  {diagnosisToast.detail}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!activeDrill &&
+                  !(activeTab === 'plan' && planSubTab === 'diagnosis') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiagnosisToast(null);
+                        setPlanSubTab('diagnosis');
+                        setActiveTab('plan');
+                      }}
+                      className="px-2.5 h-7 rounded-lg bg-[#2563EB]/10 dark:bg-[#3B82F6]/20 text-[11px] font-medium text-[#2563EB] dark:text-[#60A5FA] numa-press"
+                    >
+                      查看
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => setDiagnosisToast(null)}
+                  aria-label="关闭提示"
+                  className="w-7 h-7 rounded-lg flex items-center justify-center text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] numa-press"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {activeDrill ? (
           <DrillSession
             config={activeDrill}
@@ -1036,52 +1108,6 @@ export default function App() {
           />
         ) : (
           <>
-            {activeTab !== 'plan' &&
-              (diagnosisLoading || diagnosisNotice || diagnosisError) && (
-                <div className="shrink-0 relative z-20 px-5 pt-[max(0.65rem,env(safe-area-inset-top))] -mb-1">
-                  <div className="numa-surface rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 text-xs numa-pop-in">
-                    <div className="flex items-center gap-2 min-w-0">
-                      {diagnosisLoading ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2563EB] shrink-0" />
-                      ) : diagnosisError ? (
-                        <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                      ) : (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                      )}
-                      <span className="truncate text-[#09090B] dark:text-[#FAFAFA]">
-                        {diagnosisLoading
-                          ? '后台正在运行 AI 深度诊断...'
-                          : diagnosisError ?? diagnosisNotice}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPlanSubTab('diagnosis');
-                          setActiveTab('plan');
-                        }}
-                        className="px-2 py-1 rounded-md bg-[#F4F4F5] dark:bg-[#1C1C20] font-medium text-[#2563EB] dark:text-[#60A5FA]"
-                      >
-                        查看
-                      </button>
-                      {!diagnosisLoading && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDiagnosisError(null);
-                            setDiagnosisNotice(null);
-                          }}
-                          className="text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
-                        >
-                          关闭
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
             <main className="relative z-10 flex-1 min-h-0 overflow-hidden">
               <div
                 className="numa-tab-panel flex flex-col"
@@ -1177,7 +1203,6 @@ export default function App() {
                   onChangeDiagnosisScope={setDiagnosisScope}
                   diagnosisLoading={diagnosisLoading}
                   diagnosisError={diagnosisError}
-                  diagnosisNotice={diagnosisNotice}
                   verifyingModel={verifyingModel}
                   activeSubTab={planSubTab}
                   onChangeSubTab={setPlanSubTab}
@@ -1201,10 +1226,6 @@ export default function App() {
                   onStartPlanDrill={handleStartPlanDrill}
                   onRunDiagnosis={handleRunDiagnosis}
                   onVerifyCurrentModel={handleVerifyCurrentModel}
-                  onDismissNotice={() => {
-                    setDiagnosisNotice(null);
-                    setDiagnosisError(null);
-                  }}
                   onChangeThinkingMode={handleChangeThinkingMode}
                   onOpenSettings={() => handleOpenSettings('ai')}
                 />
@@ -1270,7 +1291,7 @@ export default function App() {
                   ? 'loading'
                   : diagnosisError
                     ? 'error'
-                    : diagnosisNotice
+                    : diagnosisToast?.kind === 'success'
                       ? 'ready'
                       : null
               }

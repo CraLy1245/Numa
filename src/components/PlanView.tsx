@@ -62,7 +62,6 @@ interface PlanViewProps {
   onChangeDiagnosisScope: (scope: DiagnosisScope) => void;
   diagnosisLoading: boolean;
   diagnosisError: string | null;
-  diagnosisNotice: string | null;
   verifyingModel: boolean;
   activeSubTab: PlanSubTab;
   onChangeSubTab: (tab: PlanSubTab) => void;
@@ -86,7 +85,6 @@ interface PlanViewProps {
   onStartPlanDrill: () => void;
   onRunDiagnosis: (scope: DiagnosisScope, overwriteLatest?: boolean) => void;
   onVerifyCurrentModel: () => Promise<ConnectionTestResult>;
-  onDismissNotice: () => void;
   onChangeThinkingMode: (mode: ThinkingMode) => void;
   onOpenSettings: () => void;
 }
@@ -103,7 +101,6 @@ export function PlanView({
   onChangeDiagnosisScope,
   diagnosisLoading,
   diagnosisError,
-  diagnosisNotice,
   verifyingModel,
   activeSubTab,
   onChangeSubTab,
@@ -123,7 +120,6 @@ export function PlanView({
   onStartPlanDrill,
   onRunDiagnosis,
   onVerifyCurrentModel,
-  onDismissNotice,
   onChangeThinkingMode,
   onOpenSettings,
 }: PlanViewProps) {
@@ -542,26 +538,6 @@ export function PlanView({
                           </span>
                         </button>
                       )}
-                    </div>
-                  )}
-
-                  {diagnosisNotice && !diagnosisError && (
-                    <div
-                      role="status"
-                      className="rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2 numa-pop-in"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{diagnosisNotice}</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onDismissNotice}
-                        aria-label="关闭提示"
-                        className="shrink-0 opacity-70 hover:opacity-100"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
                     </div>
                   )}
 

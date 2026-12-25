@@ -21,7 +21,6 @@ import type {
   TagId,
 } from '../types/numa';
 import {
-  ADAPTIVE_PHASE_LABELS,
   buildAdaptiveSessionSummary,
   difficultyToEquivalentLevel,
   stepAdaptiveSession,
@@ -1196,7 +1195,7 @@ export function DrillSession({
                 <>
                   <span aria-hidden="true">·</span>
                   <span className={`font-medium font-num tabular-nums ${phaseTextColor}`}>
-                    D{Math.round(currentQuestion.difficulty)} · {ADAPTIVE_PHASE_LABELS[activePhase]}
+                    D{Math.round(currentQuestion.difficulty)}
                   </span>
                 </>
               )}
