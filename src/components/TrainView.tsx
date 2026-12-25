@@ -696,18 +696,13 @@ export function TrainView({
               return (
               <>
                 {/* Smart Adaptive Flow Hero Card */}
-                <section className="shrink-0 numa-surface-hero rounded-2xl numa-card-pad-sm space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <Activity className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
-                        <span className="text-[13px] font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
-                          智能心流自由练
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-[10.5px] text-[#71717A] dark:text-[#A1A1AA] truncate numa-hide-short">
-                        波浪式动态调难，简单上强度、吃力减难度
-                      </p>
+                <section className="shrink-0 numa-surface-hero rounded-2xl px-3.5 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Activity className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+                      <span className="text-[13px] font-semibold text-[#09090B] dark:text-[#FAFAFA] truncate">
+                        智能心流自由练
+                      </span>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0 font-num tabular-nums">
                       <span className="px-2 py-0.5 rounded-md bg-[#2563EB]/10 dark:bg-[#3B82F6]/20 text-[10.5px] font-semibold text-[#2563EB] dark:text-[#60A5FA]">
@@ -721,12 +716,16 @@ export function TrainView({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <p className="mt-1 text-[11px] leading-snug text-[#71717A] dark:text-[#A1A1AA] numa-hide-short">
+                    波浪式动态调难，简单上强度、吃力减难度
+                  </p>
+
+                  <div className="mt-2.5 flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setAdaptiveDrawerOpen(true)}
                       data-no-swipe="true"
-                      className="flex-1 min-w-0 numa-btn-h-sm rounded-xl border border-[#E4E4E7] dark:border-white/[0.1] bg-[#F4F5F8]/80 dark:bg-white/[0.04] px-2.5 flex items-center justify-between gap-1 text-[11px] font-medium text-[#3F3F46] dark:text-[#D4D4D8] numa-press"
+                      className="flex-1 min-w-0 h-9 rounded-xl border border-[#E4E4E7] dark:border-white/[0.1] bg-[#F4F5F8]/80 dark:bg-white/[0.04] px-2.5 flex items-center justify-between gap-1 text-[11px] font-medium text-[#3F3F46] dark:text-[#D4D4D8] numa-press"
                       aria-label="调整智能心流自由练参数"
                     >
                       <span className="truncate">
@@ -738,7 +737,7 @@ export function TrainView({
                     <button
                       type="button"
                       onClick={onStartAdaptiveDrill}
-                      className="shrink-0 numa-btn-primary numa-btn-h-sm px-3.5 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-xs font-medium inline-flex items-center justify-center gap-1.5"
+                      className="shrink-0 numa-btn-primary h-9 px-3.5 rounded-xl bg-[#18181B] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] text-xs font-medium inline-flex items-center justify-center gap-1.5"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>{startBtnLabel}</span>
@@ -749,15 +748,15 @@ export function TrainView({
                 {/* Manual Level Selection Header Bar */}
                 <section className="shrink-0 px-0.5 flex items-center justify-between gap-2">
                   <div className="min-w-0 flex items-center gap-1.5">
-                    <span className="text-[11px] font-semibold text-[#52525B] dark:text-[#A1A1AA] truncate">
+                    <span className="text-[11.5px] font-semibold text-[#52525B] dark:text-[#D4D4D8] whitespace-nowrap">
                       L1–L6 手动选阶
                     </span>
-                    <span className="text-[10px] text-[#71717A] dark:text-[#71717A] truncate numa-hide-short">
-                      弱项倾角加权
+                    <span className="text-[10.5px] text-[#71717A] dark:text-[#71717A] whitespace-nowrap numa-hide-short">
+                      · 弱项加权
                     </span>
                   </div>
 
-                  <div className="w-[144px] shrink-0" data-no-swipe="true">
+                  <div className="w-[138px] shrink-0" data-no-swipe="true">
                     <SegmentedPager
                       size="sm"
                       ariaLabel="自由练每组题量"
@@ -769,7 +768,7 @@ export function TrainView({
                 </section>
 
                 {/* Full-Viewport 2x3 Level Grid */}
-                <section className="flex-1 min-h-[240px] grid grid-cols-2 grid-rows-3 gap-2">
+                <section className="flex-1 min-h-[352px] grid grid-cols-2 grid-rows-3 gap-2">
                   {LEVEL_CATALOG.map((lvl) => {
                     const isCurrentLevel =
                       placementCompleted && lvl.id === estimatedLevel;
@@ -781,18 +780,18 @@ export function TrainView({
                         key={lvl.id}
                         type="button"
                         onClick={() => onStartLevelDrill(lvl.id)}
-                        className={`numa-surface rounded-2xl numa-card-pad-sm text-left numa-press group flex flex-col justify-between min-h-0 ${
+                        className={`numa-surface rounded-2xl px-2.5 sm:px-3 py-2.5 text-left numa-press group flex flex-col justify-between min-h-[112px] ${
                           isCurrentLevel
-                            ? '!border-[#2563EB]/45 dark:!border-[#60A5FA]/40'
+                            ? '!border-[#2563EB]/50 dark:!border-[#60A5FA]/45 ring-1 ring-[#2563EB]/10 dark:ring-[#60A5FA]/15'
                             : ''
                         }`}
                       >
                         {/* Top Zone */}
                         <div className="min-w-0">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center justify-between gap-1.5">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <span
-                                className={`px-2 h-5 rounded-md inline-flex items-center justify-center text-[11px] font-semibold font-num shrink-0 ${
+                                className={`px-1.5 h-[19px] rounded-md inline-flex items-center justify-center text-[10.5px] font-semibold font-num shrink-0 ${
                                   isCurrentLevel
                                     ? 'bg-[#2563EB]/12 text-[#2563EB] dark:bg-[#3B82F6]/20 dark:text-[#60A5FA]'
                                     : 'bg-[#F4F4F6] dark:bg-white/[0.06] text-[#09090B] dark:text-[#FAFAFA]'
@@ -809,18 +808,18 @@ export function TrainView({
                             <ChevronRight className="w-3.5 h-3.5 text-[#A1A1AA] group-hover:translate-x-0.5 transition-transform shrink-0" />
                           </div>
 
-                          <div className="mt-1 text-[12.5px] font-semibold leading-snug text-[#09090B] dark:text-[#FAFAFA] truncate">
+                          <div className="mt-1.5 text-[12px] font-semibold leading-tight text-[#09090B] dark:text-[#FAFAFA] truncate">
                             {lvl.title}
                           </div>
-                          <div className="mt-0.5 text-[10.5px] leading-snug text-[#71717A] dark:text-[#A1A1AA] line-clamp-2 numa-hide-short">
+                          <div className="mt-0.5 text-[10px] leading-tight text-[#71717A] dark:text-[#A1A1AA] truncate">
                             {lvl.subtitle}
                           </div>
 
-                          <div className="mt-1.5 flex items-center gap-1 flex-wrap numa-hide-short">
+                          <div className="mt-1.5 flex items-center gap-1 overflow-hidden">
                             {LEVEL_PREVIEW_TAGS[lvl.id].map((tagId) => (
                               <span
                                 key={tagId}
-                                className="px-1.5 py-0.5 rounded-md bg-[#F4F5F8] dark:bg-white/[0.05] text-[10px] font-num tabular-nums text-[#52525B] dark:text-[#A1A1AA]"
+                                className="px-1.5 py-0.5 rounded bg-[#F4F5F8] dark:bg-white/[0.06] text-[10px] leading-tight font-num tabular-nums text-[#52525B] dark:text-[#B4B4BC] whitespace-nowrap shrink-0"
                               >
                                 {TAG_CATALOG[tagId].example}
                               </span>
@@ -829,10 +828,10 @@ export function TrainView({
                         </div>
 
                         {/* Bottom Zone */}
-                        <div className="pt-1.5 border-t border-[#EAEAEA]/70 dark:border-white/[0.06]">
+                        <div className="shrink-0 mt-1.5 pt-1.5 border-t border-[#EAEAEA]/70 dark:border-white/[0.06]">
                           {levelStat.total > 0 ? (
                             <>
-                              <div className="flex items-center justify-between gap-1 text-[10.5px] font-num tabular-nums text-[#52525B] dark:text-[#A1A1AA]">
+                              <div className="flex items-center justify-between gap-1 text-[10px] leading-tight font-num tabular-nums text-[#52525B] dark:text-[#A1A1AA]">
                                 <span>正确率 {accPct}%</span>
                                 <span>{(levelStat.avgMs / 1000).toFixed(1)}s</span>
                               </div>
@@ -850,7 +849,7 @@ export function TrainView({
                               </div>
                             </>
                           ) : (
-                            <div className="flex items-center justify-between gap-1 text-[10.5px] text-[#71717A] dark:text-[#A1A1AA]">
+                            <div className="flex items-center justify-between gap-1 text-[10px] leading-tight text-[#71717A] dark:text-[#A1A1AA]">
                               <span>含 {lvl.tags.length} 类题型</span>
                               <span className="group-hover:text-[#2563EB] dark:group-hover:text-[#60A5FA] transition-colors">
                                 点击开练
