@@ -84,3 +84,10 @@ npm version minor --no-git-tag-version   # 新功能 / 界面迭代
 供 AI 编程助手与后续开发者快速建立全局上下文（无需重读全仓源码），详见：
 
 - [`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md)：AI 快速预览摘要、核心不变量、目录与依赖图、数据结构字典、算法公式、AI 协议、CI/CD 流水线、修改定位速查表与已知边界。
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
+
